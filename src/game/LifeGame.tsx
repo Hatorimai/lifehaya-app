@@ -18,5 +18,5 @@ export default function LifeGame(_: { dom?: import('expo/dom').DOMProps }) {
     el.innerHTML = MARKUP;   // 固定の文だけ
     import('./life/main.js');
   }, []);
-  return <div ref={root} style={{ height: '100dvh' }} />;
+  return <div ref={root} style={{ width: '100%', height: '100dvh' }} />;
 }
