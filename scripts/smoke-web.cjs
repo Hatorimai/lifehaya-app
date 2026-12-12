@@ -12,10 +12,16 @@ const out = process.argv[2] || '.';
   p.on('pageerror', e => errs.push('pageerror ' + e.message));
   p.on('console', m => { if (m.type() === 'error') errs.push('console ' + m.text()); });
   await p.goto(URL, { waitUntil: 'networkidle', timeout: 180000 });
+  const goal = p.getByLabel('目標 家族としあわせに');
+  await goal.waitFor({ timeout: 60000 });
+  await p.screenshot({ path: `${out}/goal.png` });
+  await goal.click();
   await p.getByLabel('がんばる').waitFor({ timeout: 60000 });
   await p.getByLabel('止める').click();
   await p.waitForTimeout(4000);
   await p.screenshot({ path: `${out}/home.png` });
+  await p.waitForTimeout(5000);
+  await p.screenshot({ path: `${out}/home-out.png` });
   await p.getByLabel('がんばる').click();
   for (const tab of ['時間', '仕事', '成長', '記録', 'ホーム']) {
     await p.getByRole('tab', { name: tab }).click();

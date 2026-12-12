@@ -454,5 +454,75 @@ export function buildRoom(sky) {
     if (tv) tv.userData.screen.material.color.setHSL(0.55 + sin(t * 0.7) * 0.05, 0.5, 0.6 + sin(t * 2.3) * 0.05);
   }
 
-  return { scene, update, tick, activity: () => hero.label() };
+  // ── 部屋の外の場面（職場・カフェ・自分の店）──
+  // 部屋と同じ大きさの台に、場面ごとの家具と人を置く。見せるときは部屋を隠す。
+  const places = {};
+  function placeBase(floorColor, wallColor) {
+    const g = new THREE.Group(); g.visible = false; scene.add(g);
+    g.add(at(box(S * 2, 0.16, S * 2, mat(floorColor), 0.02), 0, -0.08, 0));
+    g.add(at(box(S * 2 + 0.02, 0.5, S * 2 + 0.02, mat(0xb9a07e), 0.02), 0, -0.41, 0));
+    g.add(at(box(S * 2, 1.9, 0.12, mat(wallColor), 0.02), 0, 0.95, -S - 0.06));
+    g.add(at(box(0.12, 1.9, S * 2 + 0.12, mat(wallColor), 0.02), -S - 0.06, 0.95, -0.06));
+    return g;
+  }
+  // 座って手を動かす人（主人公は me と同じ色、ほかの人は色を変える）
+  function worker(g, x, z, face, shirt, isMe = false) {
+    const p = person({ shirt, pants: 0x3b4a5e, hair: isMe ? 0x3b2a20 : [0x2a2320, 0x6a4a30, 0x1f1a18][Math.floor(Math.abs(x * 7)) % 3] });
+    p.position.set(x, 0, z); p.rotation.y = face;
+    p.userData.legs.forEach(l => { l.rotation.x = -PI / 2; });
+    p.userData.body.position.y -= 0.18;
+    g.add(p);
+    return p;
+  }
+  {
+    const g = placeBase(0xd8dde3, 0xeef1f4); places.office = g;
+    const people = [];
+    for (const [x, z, me2] of [[-0.7, -0.6, false], [0.5, -0.6, true], [-0.7, 0.6, false], [0.5, 0.6, false]]) {
+      g.add(at(F.desk(), x, 0, z - 0.42));
+      g.add(at(F.chair(), x, 0, z, PI));
+      people.push(worker(g, x, z, PI, me2 ? 0x37475e : [0x8a6a9a, 0x5b8a7a, 0xb07050][people.length % 3], me2));
+    }
+    g.add(at(F.plant(1.1), 1.35, 0, -1.35)); g.add(at(F.shelf(), -1.3, 0, -1.42));
+    g.userData = { people, label: '職場で仕事中' };
+  }
+  {
+    const g = placeBase(0xc9a57a, 0xf3e3cf); places.cafe = g;
+    g.add(at(box(1.6, 0.9, 0.4, mat(0x7a5236), 0.04), -0.4, 0.45, -1.25));
+    g.add(at(box(1.6, 0.05, 0.45, mat(0xe8d8c0), 0.02), -0.4, 0.92, -1.25));
+    const people = [];
+    for (const [x, z, me2] of [[0.7, 0.2, true], [-0.6, 0.5, false], [0.6, 1.1, false]]) {
+      g.add(at(F.table(), x, 0, z - 0.38));
+      g.add(at(F.stool(), x, 0, z));
+      people.push(worker(g, x, z, PI, me2 ? 0x3f8f8a : [0xc4553d, 0x5b7fa6][people.length % 2], me2));
+    }
+    g.add(at(F.plant(1.0), 1.35, 0, -1.35)); g.add(at(F.lamp(), -1.38, 0, 0.6));
+    g.userData = { people, label: 'カフェで勉強・副業' };
+  }
+  {
+    const g = placeBase(0xe8d6bb, 0xf6efe4); places.shop = g;
+    for (const x of [-1.0, -0.2]) g.add(at(F.shelf(), x, 0, -1.42));
+    g.add(at(box(1.0, 0.85, 0.45, mat(0x3f8f8a), 0.04), 0.7, 0.42, -0.2));
+    const people = [worker(g, 0.7, -0.62, 0, 0xe9a15b, true)];
+    const guest = person({ shirt: 0x5b7fa6, pants: 0x3b4a5e }); guest.position.set(0.2, 0, 0.8); guest.rotation.y = PI * 0.8; g.add(guest);
+    g.add(at(F.plant(1.1), 1.35, 0, 1.35));
+    g.userData = { people, label: '自分の店で働く', guest };
+  }
+  let place = null;
+  function setPlace(kind) {
+    place = places[kind] ? kind : null;
+    room.visible = !place;
+    for (const [k, g] of Object.entries(places)) g.visible = k === place;
+  }
+  function tickPlace(t) {
+    if (!place) return;
+    const g = places[place];
+    g.userData.people.forEach((p, i) => {
+      const k = sin(t * 9 + i * 1.7);
+      p.userData.arms.forEach((a, j) => { a.rotation.x = -1.2 + (j ? k : -k) * 0.12; });
+      p.userData.head.rotation.x = 0.15 + sin(t * 0.8 + i) * 0.05;
+    });
+    if (g.userData.guest) g.userData.guest.position.x = 0.2 + sin(t * 0.4) * 0.5;
+  }
+
+  return { scene, update, tick: (now, sky) => { tick(now, sky); tickPlace(now / 1000); }, setPlace, activity: () => (place ? places[place].userData.label : hero.label()) };
 }

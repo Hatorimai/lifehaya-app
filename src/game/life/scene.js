@@ -55,5 +55,5 @@ export function createScene(canvas, opts = {}) {
   window.addEventListener('resize', resize);
   if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
   requestAnimationFrame(frame);
-  return { setAge, resize, setLife: room.update, activity: room.activity, snapshot: () => canvas.toDataURL('image/png') };
+  return { setAge, resize, setLife: room.update, setPlace: room.setPlace, activity: room.activity, snapshot: () => canvas.toDataURL('image/png') };
 }

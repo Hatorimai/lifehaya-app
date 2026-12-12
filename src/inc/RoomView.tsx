@@ -9,10 +9,13 @@ type Props = {
   tier: number;
   working: boolean;
   time: { sleep: number; study: number; side: number; exercise: number; play: number; family: number };
+  family: { married: boolean; kids: number[]; owned: boolean };
+  // 部屋の外へ出る場面（1 日の流れの中で、ときどき切り替わる）
+  places: { office: boolean; cafe: boolean; shop: boolean };
   dom?: import('expo/dom').DOMProps;
 };
 
-export default function RoomView({ age, tier, working, time }: Props) {
+export default function RoomView({ age, tier, working, time, family, places }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<ReturnType<typeof createScene> | null>(null);
   const [label, setLabel] = useState<string | null>(null);
@@ -28,8 +31,24 @@ export default function RoomView({ age, tier, working, time }: Props) {
     const s = scene.current;
     if (!s) return;
     s.setAge(age);
-    s.setLife({ working, tier, age, time, married: false, partner: false, kids: [], owned: false });
-  }, [age, tier, working, time.sleep, time.study, time.side, time.play]);
+    s.setLife({ working, tier, age, time, married: family.married, partner: false, kids: family.kids, owned: family.owned });
+  }, [age, tier, working, time.sleep, time.study, time.side, time.play, family.married, family.kids.join(','), family.owned]);
+
+  // 1 日の流れ：家 → 外（職場・カフェ・店）→ 家 … を 18 秒でひと回り
+  useEffect(() => {
+    const seq: [string | null, number][] = [[null, 7]];
+    if (places.office) seq.push(['office', 5], [null, 3]);
+    if (places.cafe) seq.push(['cafe', 4], [null, 3]);
+    if (places.shop) seq.push(['shop', 4], [null, 3]);
+    let i = 0, left = seq[0][1];
+    scene.current?.setPlace(seq[0][0]);
+    const id = setInterval(() => {
+      if (--left > 0) return;
+      i = (i + 1) % seq.length; left = seq[i][1];
+      scene.current?.setPlace(seq[i][0]);
+    }, 1000);
+    return () => { clearInterval(id); scene.current?.setPlace(null); };
+  }, [places.office, places.cafe, places.shop]);
 
   return (
     <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', background: 'radial-gradient(120% 90% at 50% 35%, #e9f4fb 0%, #cfe6f2 55%, #b9d3e3 100%)', userSelect: 'none', WebkitUserSelect: 'none' }}>

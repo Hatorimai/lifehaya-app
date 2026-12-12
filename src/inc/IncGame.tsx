@@ -15,7 +15,7 @@ const C = {
   green: '#4f8a5b', red: '#c8644a', blue: '#4a7fb0', gold: '#d9a441', teal: '#3f7f7a',
   sleep: '#8fa8c8', work: '#d9a441', study: '#6aa57a', side: '#c98a5a', free: '#e8dcc8', house: '#cbbfae',
 };
-const SPEEDS = [0, 1, 3, 8];          // 0 = 止める。1 秒あたりの週
+const SPEEDS = [0, 1.7, 5, 14];       // 0 = 止める。1 秒あたりの週（ふつうの速さで 1 回の人生 約 30 分）
 const TABS = ['ホーム', '時間', '仕事', '成長', '記録'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -36,6 +36,7 @@ export default function IncGame() {
   const [event, setEvent] = useState<L.Event | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [away, setAway] = useState<L.AwaySummary | null>(null);
+  const [year, setYear] = useState<L.YearRow | null>(null);
   const s = sRef.current;
 
   // 読み込み・保存
@@ -61,14 +62,22 @@ export default function IncGame() {
   }, [save]);
 
   // 時間を進める
-  const paused = !loaded || !!event || !!away || !!s.done || speed === 0;
+  const needGoal = loaded && !s.goal && !s.done && !away;
+  const paused = !loaded || !!event || !!away || needGoal || !!s.done || speed === 0;
+  useEffect(() => {
+    if (!year) return;
+    const id = setTimeout(() => setYear(null), 5000);
+    return () => clearTimeout(id);
+  }, [year]);
   useEffect(() => {
     if (paused) return;
     const perSec = SPEEDS[speed];
     const id = setInterval(() => {
       const st = sRef.current;
       const beforeQual = st.qual, beforeRank = st.rank, hadOffer = !!st.offer, b = T.snap(st);
-      const { event: ev, opened } = L.step(st);
+      const { event: ev, opened, ach, year } = L.step(st);
+      if (ach.length) { haptic('success'); setToast(`実績「${ach.join('」「')}」`); for (const a of ach) T.track('ach', st, { name: a }); }
+      if (year) { setYear(year); T.track('year', st, { earned: year.earned, spent: year.spent, happy: year.happy, worth: year.worth }); }
       T.diff(b, st);
       if (opened.length) { haptic('success'); setToast(`新しく「${opened.join('」「')}」が選べるようになった！ 成長タブへ`); for (const o of opened) T.track('unlock', st, { name: o }); }
       if (ev) T.track('event', st, { id: ev.id });
@@ -104,7 +113,7 @@ export default function IncGame() {
     <SafeAreaView edges={['top', 'bottom']} style={[st.fill, { backgroundColor: C.bg }]}>
       <Header s={s} speed={speed} setSpeed={setSpeed} />
       <View style={st.fill}>
-        {tab === 'ホーム' && <Home s={s} act={act} goto={setTab} />}
+        {tab === 'ホーム' && <Home s={s} act={act} goto={setTab} year={year} />}
         {tab === '時間' && <TimeTab s={s} act={act} />}
         {tab === '仕事' && <WorkTab s={s} act={act} />}
         {tab === '成長' && <GrowTab s={s} act={act} />}
@@ -120,6 +129,7 @@ export default function IncGame() {
       </View>
       {toast ? <View style={st.toast} pointerEvents="none"><Text style={st.toastText}>{toast}</Text></View> : null}
       <EventModal event={event} onPick={c => { T.track('event_pick', sRef.current, { id: event?.id || '', choice: event ? event.choices.indexOf(c) : -1 }); const msg = c.effect(sRef.current); setEvent(null); setToast(msg); save(); redraw(); }} />
+      <GoalModal visible={needGoal} s={s} onPick={id => { act(st2 => L.setGoal(st2, id), 'success'); T.track('goal', sRef.current, { id }); }} />
       <AwayModal sum={away} onClose={() => { setAway(null); save(); haptic(); }} />
       <DoneModal s={s} onNext={() => { sRef.current = L.nextLife(sRef.current); T.track('next_life', sRef.current, { lives: sRef.current.lives, heir: sRef.current.heir }); save(); setTab('ホーム'); redraw(); haptic('success'); }} />
     </SafeAreaView>
@@ -212,12 +222,22 @@ function roomTier(s: L.State) {
   return Math.max(wealth, Math.min(3, L.lv(s.ups, 'house')));
 }
 
-function Home({ s, act, goto }: { s: L.State; act: (fn: (st: L.State) => unknown) => void; goto: (t: Tab) => void }) {
+function Home({ s, act, goto, year }: { s: L.State; act: (fn: (st: L.State) => unknown) => void; goto: (t: Tab) => void; year: L.YearRow | null }) {
+  const goal = L.goalOf(s);
+  const kidAges = s.kids.map(b => Math.floor(L.kidAge(s, b)));
+  const family = useMemo(() => ({ married: s.married, kids: kidAges, owned: s.owned }), [s.married, kidAges.join(','), s.owned]);
+  const places = useMemo(
+    () => ({ office: s.alloc.work > 0 && !s.retired && !s.indep, cafe: s.alloc.study + s.alloc.side > 0 || s.indep, shop: L.lv(s.biz, 'shop') + L.lv(s.biz, 'company') > 0 }),
+    [s.alloc.work, s.alloc.study, s.alloc.side, s.retired, s.indep, s.biz.shop, s.biz.company],
+  );
   const net = L.weekNet(s);
   const a = s.alloc;
   const time = useMemo(
-    () => ({ sleep: a.sleep, study: a.study, side: a.side, exercise: L.lv(s.ups, 'gym') * 0.5, play: Math.max(0, L.freeHours(s)), family: 0 }),
-    [a.sleep, a.study, a.side, s.ups.gym, s.ups.helper],
+    () => {
+      const free = Math.max(0, L.freeHours(s)), fam = Math.min(free, (s.married ? 1 : 0) + L.kidsHome(s));
+      return { sleep: a.sleep, study: a.study, side: a.side, exercise: L.lv(s.ups, 'gym') * 0.5, play: free - fam, family: fam };
+    },
+    [a.sleep, a.study, a.side, s.ups.gym, s.ups.helper, s.married, s.kids.length],
   );
   return (
     <View style={[st.fill, { paddingHorizontal: 14, gap: 10 }]}>
@@ -242,10 +262,24 @@ function Home({ s, act, goto }: { s: L.State; act: (fn: (st: L.State) => unknown
         <RoomView
           age={L.age(s)}
           tier={roomTier(s)}
-          working={a.work > 0}
+          working={a.work > 0 && !s.retired}
           time={time}
+          family={family}
+          places={places}
           dom={{ style: { flex: 1 }, scrollEnabled: false, bounces: false }}
         />
+        {year ? (
+          <View style={st.yearCard} pointerEvents="none">
+            <Text style={st.smallBold}>{year.age + 1}歳になった！ この 1 年</Text>
+            <Text style={st.tiny}>稼ぎ {L.money(year.earned)}・出費 {L.money(year.spent)}・資産 {sign(year.worth, '万')}</Text>
+            <Text style={st.tiny}>しあわせ平均 {year.happy.toFixed(0)}・健康 {year.health.toFixed(0)}</Text>
+          </View>
+        ) : null}
+        {goal && !year && !s.offer ? (
+          <Pressable style={st.goalChip} onPress={() => goto('記録')}>
+            <Text style={st.tiny}>目標：{goal.name}{goal.check(s) ? ' ✓' : ''}　{goal.now(s)}</Text>
+          </Pressable>
+        ) : null}
         {s.offer ? (
           <Pressable style={st.offerBanner} onPress={() => goto('仕事')}>
             <Text style={[st.smallBold, { color: '#fff' }]}>昇進の話が来ている →「{L.RANKS[s.offer.rank].name}」</Text>
@@ -353,8 +387,29 @@ function WorkTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k
           </View>
         </View>
       ) : null}
+      {s.retired ? (
+        <View style={st.card}>
+          <Text style={st.h2}>引退しました</Text>
+          <Text style={st.small}>年金 {L.money(L.pension(s))}/週。事業と積立も続きます。</Text>
+        </View>
+      ) : s.indep ? (
+        <View style={st.card}>
+          <Text style={st.h2}>独立して働いている</Text>
+          <Text style={st.small}>時給 {L.money(L.freelanceRate(s))}（副業の腕しだい・残業代はない・昇進はない）</Text>
+          <Text style={st.small}>仕事の稼ぎ {L.money(L.workIncome(s))}/週</Text>
+          <Text style={st.tiny}>「小さな会社」は副業の経験 3,000 時間で開く</Text>
+        </View>
+      ) : (
+        <View style={[st.card, !L.canIndep(s) && { opacity: 0.7 }]}>
+          <Text style={st.h2}>独立する</Text>
+          <Text style={st.small}>会社をやめて、副業の腕で働く。いまなら時給 {L.money(L.freelanceRate(s))}（会社の時給 {L.money(L.wage(s))}）。昇進はなくなるが、自由が増える。</Text>
+          {L.canIndep(s) ? (
+            <Pressable style={[st.btn, { backgroundColor: C.side, marginTop: 8 }]} onPress={() => act(L.goIndep, 'success')}><Text style={st.btnText}>独立する</Text></Pressable>
+          ) : <Text style={st.tiny}>副業の経験 {L.INDEP_SIDE_XP.toLocaleString()} 時間で選べる（いま {Math.floor(s.sideXp)}）</Text>}
+        </View>
+      )}
       <View style={st.card}>
-        <Text style={st.h2}>いまの仕事</Text>
+        <Text style={st.h2}>{s.indep || s.retired ? '会社にいたときの仕事' : 'いまの仕事'}</Text>
         <Text style={st.big2}>{L.RANKS[s.rank].name}</Text>
         <Text style={st.small}>時給 {L.money(L.wage(s))}（段 ×{L.RANKS[s.rank].mult}・資格 ×{L.qualMult(s.qual).toFixed(2)}{s.heir ? `・経験 ×${L.heirMult(s).toFixed(2)}` : ''}）</Text>
         <Text style={st.small}>仕事の稼ぎ {L.money(L.workIncome(s))}/週</Text>
@@ -429,6 +484,7 @@ function GrowTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k
           </View>
         );
       })}
+      <Budget s={s} act={act} />
       <Text style={st.section}>積立（余ったお金のうち、投資に回す割合）</Text>
       <View style={[st.card, st.row, { gap: 8 }]}>
         {[0, 0.2, 0.5, 0.8].map(r => (
@@ -452,6 +508,25 @@ function LogTab({ s, reset }: { s: L.State; reset: () => void }) {
         <Text style={st.small}>生涯の稼ぎ {L.money(s.earned)}・平均しあわせ {L.avgHappy(s).toFixed(0)}・がんばった回数 {s.taps}</Text>
         {s.best > 0 ? <Text style={st.small}>これまでの最高の総資産 {L.money(s.best)}</Text> : null}
       </View>
+      <GoalCard s={s} />
+      <View style={st.card}>
+        <Text style={st.h2}>実績 {s.ach.length}/{L.ACH.length}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+          {L.ACH.map(a => {
+            const got = s.ach.includes(a.id), ever = s.achAll.includes(a.id);
+            return <Text key={a.id} style={[st.achChip, got ? st.chipOn : ever ? null : { opacity: 0.45 }]}>{got ? '★ ' : ever ? '☆ ' : ''}{got || ever ? a.name : '？？？'}</Text>;
+          })}
+        </View>
+        <Text style={[st.tiny, { marginTop: 6 }]}>★ この人生で取った ☆ 前の人生で取った</Text>
+      </View>
+      {s.years.length ? (
+        <View style={st.card}>
+          <Text style={st.h2}>1 年ごとのふりかえり</Text>
+          {s.years.slice(0, 12).map(y => (
+            <Text key={y.age} style={st.logLine}>{y.age}歳　稼ぎ {L.money(y.earned)}・出費 {L.money(y.spent)}・資産 {sign(y.worth, '万')}・しあわせ {y.happy.toFixed(0)}</Text>
+          ))}
+        </View>
+      ) : null}
       <View style={st.card}>
         <Text style={st.h2}>年表</Text>
         {s.log.map((l, i) => (
@@ -502,6 +577,88 @@ function EventModal({ event, onPick }: { event: L.Event | null; onPick: (c: L.Ch
   );
 }
 
+function GoalCard({ s }: { s: L.State }) {
+  const g = L.goalOf(s);
+  if (!g) return null;
+  return (
+    <View style={st.card}>
+      <Text style={st.h2}>この人生の目標</Text>
+      <Text style={st.h3}>{g.name}{g.check(s) ? '　✓ 達成' : ''}</Text>
+      <Text style={st.small}>{g.desc}</Text>
+      <Text style={st.tiny}>{g.now(s)}</Text>
+    </View>
+  );
+}
+
+function GoalModal({ visible, s, onPick }: { visible: boolean; s: L.State; onPick: (id: string) => void }) {
+  return (
+    <Modal visible={visible} transparent animationType="fade">
+      <View style={st.shade}>
+        <View style={st.sheet}>
+          <Text style={st.h2}>どんな人生にする？</Text>
+          <Text style={[st.small, { marginVertical: 6 }]}>目標を 1 つ選ぼう。80 歳で達成できたか見る（{s.lives + 1} 回目の人生）。</Text>
+          {L.GOALS.map(g => (
+            <Pressable key={g.id} style={[st.card, { marginTop: 6, paddingVertical: 10, backgroundColor: C.bg }]} onPress={() => { haptic(); onPick(g.id); }} accessibilityLabel={`目標 ${g.name}`}>
+              <Text style={st.h3}>{g.name}</Text>
+              <Text style={st.tiny}>{g.desc}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function Budget({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k?: 'light' | 'medium' | 'success') => void }) {
+  const parts = L.costParts(s).filter(p => p.v > 0.05);
+  const total = parts.reduce((n, p) => n + p.v, 0);
+  const sg = L.SAVE_GOALS.find(g => g.id === s.saveGoal);
+  return (
+    <>
+      <Text style={st.section}>家計（毎月の出費の内訳と見直し）</Text>
+      <View style={st.card}>
+        <View style={st.row}><Text style={st.h3}>毎月の出費</Text><Text style={st.h3}>{L.money(total)}</Text></View>
+        {parts.map(p => (
+          <View key={p.key} style={{ marginTop: 4 }}>
+            <View style={st.row}><Text style={st.tiny}>{p.key}</Text><Text style={st.tiny}>{L.money(p.v)}</Text></View>
+            <Progress value={p.v / Math.max(1, total)} color={C.house} />
+          </View>
+        ))}
+        <Text style={[st.smallBold, { marginTop: 10 }]}>暮らしの水準</Text>
+        <View style={[st.row, { gap: 8, marginTop: 4 }]}>
+          {L.LIVING.map((l, i) => (
+            <Pressable key={l.name} onPress={() => act(st2 => { st2.living = i; })} style={[st.seg, s.living === i && st.segOn]} accessibilityLabel={`暮らしの水準 ${l.name}`}>
+              <Text style={[st.segText, s.living === i && { color: '#fff' }]}>{l.name}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={st.tiny}>節約は出費 -2万/月・しあわせ -4、ゆとりは出費 +4万/月・しあわせ +4</Text>
+        <Pressable style={[st.row, { marginTop: 10 }]} onPress={() => act(st2 => { st2.insured = !st2.insured; })} accessibilityRole="switch" accessibilityState={{ checked: s.insured }}>
+          <View style={{ flex: 1 }}>
+            <Text style={st.smallBold}>保険：{s.insured ? '入っている' : '入っていない'}</Text>
+            <Text style={st.tiny}>毎月少し払うと、体をこわしたときの医療費が 6 割へる</Text>
+          </View>
+          <Text style={st.link}>{s.insured ? 'やめる' : '入る'}</Text>
+        </Pressable>
+      </View>
+      <View style={st.card}>
+        <Text style={st.h3}>目的の貯金（余ったお金の 15% をためる）</Text>
+        {sg ? (
+          <>
+            <Text style={st.small}>「{sg.name}」まで {L.money(s.goalFund)} / {L.money(sg.cost)}（{sg.desc}）</Text>
+            <Progress value={s.goalFund / sg.cost} color={C.gold} />
+            <Pressable onPress={() => act(st2 => L.setSaveGoal(st2, null))}><Text style={[st.link, { marginTop: 6 }]}>やめる（ためた分は手元に戻る）</Text></Pressable>
+          </>
+        ) : L.SAVE_GOALS.map(g => (
+          <Pressable key={g.id} style={[st.row, { marginTop: 6 }]} onPress={() => act(st2 => L.setSaveGoal(st2, g.id))}>
+            <Text style={st.small}>{g.name}（{L.money(g.cost)}）：{g.desc}</Text><Text style={st.link}>ためる</Text>
+          </Pressable>
+        ))}
+      </View>
+    </>
+  );
+}
+
 function GradeCard({ s }: { s: L.State }) {
   const g = L.lifeGrade(s);
   return (
@@ -512,8 +669,8 @@ function GradeCard({ s }: { s: L.State }) {
       </View>
       {g.parts.map(p => (
         <View key={p.key} style={{ marginTop: 4 }}>
-          <View style={st.row}><Text style={st.tiny}>{p.key}</Text><Text style={st.tiny}>{p.pts}/25</Text></View>
-          <Progress value={p.pts / 25} color={C.gold} />
+          <View style={st.row}><Text style={st.tiny}>{p.key}</Text><Text style={st.tiny}>{p.pts}/{p.max}</Text></View>
+          <Progress value={p.pts / p.max} color={C.gold} />
         </View>
       ))}
     </View>
@@ -527,11 +684,11 @@ function AwayModal({ sum, onClose }: { sum: L.AwaySummary | null; onClose: () =>
         {sum ? (
           <View style={st.sheet}>
             <Text style={st.h2}>離れていた間に</Text>
-            <Text style={[st.small, { marginTop: 4 }]}>{sum.weeks >= 52 ? '1 年' : `${sum.weeks} 週`}すすんだ（1 分 = 1 週・最大 1 年）</Text>
+            <Text style={[st.small, { marginTop: 4 }]}>{sum.weeks >= 52 ? `${Math.floor(sum.weeks / 52)} 年 ${sum.weeks % 52} 週` : `${sum.weeks} 週`}すすんだ（1 分 = 1 週・最大 8 時間ぶん）</Text>
             <Text style={[st.big2, { marginTop: 10, color: sum.worth >= 0 ? C.green : C.red }]}>総資産 {sign(sum.worth, '万')}</Text>
             <Text style={st.small}>稼ぎ {L.money(sum.earned)}・健康 {sign(sum.health)}・しあわせ {sign(sum.happy)}</Text>
             {sum.qual > 0 ? <Text style={st.small}>資格に {sum.qual} つ合格</Text> : null}
-            {sum.opened.length ? <Text style={st.small}>新しく選べる：{sum.opened.join('・')}</Text> : null}
+            {sum.opened.length ? <Text style={st.small}>新しく：{sum.opened.join('・')}</Text> : null}
             {sum.offer ? <Text style={[st.small, { color: C.gold, fontWeight: '800' }]}>昇進の話が来ています（仕事タブで決めよう）</Text> : null}
             {sum.done ? <Text style={[st.small, { color: C.red }]}>この人生が終わりました</Text> : null}
             <Pressable style={[st.btn, { backgroundColor: C.teal, marginTop: 14 }]} onPress={onClose}>
@@ -554,6 +711,9 @@ function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
             <Text style={st.h2}>{d.reason === 'age' ? '人生をやり切った' : '体をこわしてしまった'}</Text>
             <Text style={[st.small, { marginTop: 6 }]}>{Math.floor(L.age(s))}歳・総資産 {L.money(L.netWorth(s))}</Text>
             <Text style={st.small}>平均しあわせ {L.avgHappy(s).toFixed(0)}・資格 {s.qual}・{L.RANKS[s.rank].name}</Text>
+            <Text style={[st.h3, { marginTop: 6 }]}>{L.lifeTitle(s)}</Text>
+            {L.goalOf(s) ? <Text style={st.small}>目標「{L.goalOf(s)!.name}」：{L.goalOf(s)!.check(s) ? '達成！' : 'あと少し'}</Text> : null}
+            <Text style={st.tiny}>実績 {s.ach.length}/{L.ACH.length}</Text>
             <GradeCard s={s} />
             <Text style={[st.big2, { marginTop: 10 }]}>経験 +{d.points}</Text>
             <Text style={st.tiny}>次の人生は、稼ぎが ×{(1 + 0.05 * (s.heir + d.points)).toFixed(2)} から始まる。お金だけでなく、しあわせ・資格・仕事の段も経験になる。</Text>
@@ -570,6 +730,10 @@ function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
 const st = StyleSheet.create({
   fill: { flex: 1 },
   stage: { flex: 1, borderRadius: 22, overflow: 'hidden', backgroundColor: '#cfe8f5' },
+  yearCard: { position: 'absolute', top: 10, left: 10, right: 10, backgroundColor: 'rgba(255,255,255,0.94)', borderRadius: 14, padding: 10 },
+  goalChip: { position: 'absolute', top: 10, left: 10, backgroundColor: 'rgba(255,255,255,0.88)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 },
+  achChip: { fontSize: 12, color: C.sub, backgroundColor: C.bg, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, overflow: 'hidden' },
+  chipOn: { color: C.ink, backgroundColor: '#f6e7c4', fontWeight: '700' },
   offerBanner: { position: 'absolute', top: 10, left: 10, right: 10, backgroundColor: C.gold, borderRadius: 14, padding: 10, alignItems: 'center' },
   pad: { padding: 14, paddingBottom: 30, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -613,6 +777,7 @@ const st = StyleSheet.create({
   buyText: { color: '#fff', fontWeight: '800', fontSize: 13 },
   seg: { flex: 1, paddingVertical: 10, borderRadius: 10, backgroundColor: C.line, alignItems: 'center' },
   segOn: { backgroundColor: C.teal },
+  segText: { fontSize: 13, fontWeight: '700', color: C.ink },
   tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card, paddingHorizontal: 6, paddingTop: 6 },
   tab: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 12 },
   tabOn: { backgroundColor: '#e6f0ee' },
