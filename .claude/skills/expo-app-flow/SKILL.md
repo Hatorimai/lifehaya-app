@@ -24,6 +24,8 @@ description: Expo（React Native）でスマホアプリやゲームを作り、
 - 前提：PC（`npx expo whoami`）と iPhone の Expo Go が同じアカウントでログインしていること。どちらかがログアウトだと「signed in」「403 requires authentication」のエラーになる
 - Expo Go で開くため `app.json` の `runtimeVersion` は `"exposdk:<SDK>.0.0"` に固定する。SDK を上げたら合わせて変える。ストア用のビルドに移るときは policy（appVersion か fingerprint）に戻す
 - preview はアカウント内の試作置き場（一般公開ではない）。上げたらすぐ反映、ユーザーは開き直すだけ
+- preview に上げるのはユーザーの ok 不要（2026-12-12 に決定）。区切りごとに聞かずに上げ、報告で知らせる
+- 無料プランの枠：EAS Update は月 1,000 人（その月に更新を受け取った端末の数）、配信の通信量にも上限（2023 年の発表で 100 GiB/月。今の値はダッシュボードで確認）。上げる回数そのものの上限は見当たらない。無料プランは超えても請求されず、止まる側。今は使う人が 1 人なので気にしなくてよい。人に配り始めたら expo.dev の Usage を見て、上げる中身を小さく保つ（画像・3D モデルを重くしない）
 
 ## 作りの決まり
 
@@ -41,6 +43,13 @@ description: Expo（React Native）でスマホアプリやゲームを作り、
 - 見た目の質：`ACESFilmicToneMapping`、影 2048＋`radius`、暖色の主光と寒色の補助光、canvas で描いた模様（木の床など）、窓の光、ほこりの粒、ジオラマの下のふわっとした影、背景は透かして CSS のグラデーション
 - あとでオリジナルの 3D モデル（GLB）に差し替えられるように、物ごとに作る関数を分けておく。GLB は three.js の GLTFLoader で読む。他人の素材はライセンスを確かめてから
 - ネイティブ描画（B：React Three Fiber＋expo-gl）は、操作（回す・ピンチ）や速さが必要になったら検討する
+
+## アクセス解析
+
+- `src/inc/track.ts`：Web 版と同じ受け口（nazohako.pages.dev/api/ev → Cloudflare D1 `lifehaya`）へ送る。名前・連絡先・自由入力は送らない
+- 画面の操作ごとに記録を書かず、`T.snap()` で前を取り `T.diff()` で後と比べて、昇進・購入・資格・配分の変更などを自動で記録する
+- `__DEV__` と Web のアプリでは送らない（テストの数字を本番に混ぜない）。届いたかは D1 で `SELECT … FROM sess WHERE ctx LIKE '%"app":1%'` を見る
+- 「記録」タブのスイッチで止められる。止めるとためた分も消す
 
 ## はまったところ
 

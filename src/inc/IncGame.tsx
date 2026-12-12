@@ -7,6 +7,7 @@ import { Animated, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet,
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as L from './logic';
 import RoomView from './RoomView';
+import * as T from './track';
 
 const SAVE_KEY = 'lifehaya:inc:v1';
 const C = {
@@ -41,11 +42,14 @@ export default function IncGame() {
     AsyncStorage.getItem(SAVE_KEY)
       .then(raw => { const v = raw ? L.normalize(JSON.parse(raw)) : null; if (v) sRef.current = v; })
       .catch(() => {})
-      .finally(() => { setLoaded(true); redraw(); });
+      .finally(() => {
+        setLoaded(true); redraw();
+        T.initTrack().then(() => T.track('open', sRef.current, { lives: sRef.current.lives, heir: sRef.current.heir }));
+      });
   }, [redraw]);
   const save = useCallback(() => { AsyncStorage.setItem(SAVE_KEY, JSON.stringify(sRef.current)).catch(() => {}); }, []);
   useEffect(() => {
-    const sub = AppState.addEventListener('change', st => { if (st !== 'active') save(); });
+    const sub = AppState.addEventListener('change', st => { if (st !== 'active') { save(); T.track('leave', sRef.current); T.flush(); } });
     return () => sub.remove();
   }, [save]);
 
@@ -56,8 +60,11 @@ export default function IncGame() {
     const perSec = SPEEDS[speed];
     const id = setInterval(() => {
       const st = sRef.current;
-      const beforeQual = st.qual, beforeRank = st.rank, hadOffer = !!st.offer;
+      const beforeQual = st.qual, beforeRank = st.rank, hadOffer = !!st.offer, b = T.snap(st);
       const { event: ev } = L.step(st);
+      T.diff(b, st);
+      if (ev) T.track('event', st, { id: ev.id });
+      if (st.week % 260 === 0) T.track('year5', st, { rank: st.rank, qual: st.qual, health: Math.round(st.health), happy: Math.round(st.happy), net: L.weekNet(st), speed });
       if (st.qual > beforeQual) { haptic('success'); setToast(`合格！「${L.QUALS[st.qual - 1]}」`); }
       if (!hadOffer && st.offer) { haptic('medium'); setToast('昇進の話が来た！ 仕事タブで決めよう'); }
       if (st.rank > beforeRank) haptic('success');
@@ -75,7 +82,9 @@ export default function IncGame() {
   }, [toast]);
 
   const act = (fn: (st: L.State) => unknown, kind: 'light' | 'medium' | 'success' = 'light') => {
+    const b = T.snap(sRef.current);
     const ok = fn(sRef.current);
+    T.diff(b, sRef.current);
     if (ok !== false) haptic(kind);
     save();
     redraw();
@@ -91,19 +100,19 @@ export default function IncGame() {
         {tab === '時間' && <TimeTab s={s} act={act} />}
         {tab === '仕事' && <WorkTab s={s} act={act} />}
         {tab === '成長' && <GrowTab s={s} act={act} />}
-        {tab === '記録' && <LogTab s={s} reset={() => { sRef.current = L.newGame(); save(); redraw(); }} />}
+        {tab === '記録' && <LogTab s={s} reset={() => { T.track('reset', sRef.current); sRef.current = L.newGame(); save(); redraw(); }} />}
       </View>
       <View style={st.tabs}>
         {TABS.map(t => (
-          <Pressable key={t} onPress={() => { setTab(t); haptic(); }} style={[st.tab, tab === t && st.tabOn]} accessibilityRole="tab">
+          <Pressable key={t} onPress={() => { setTab(t); haptic(); T.track('tab', sRef.current, { tab: TABS.indexOf(t) }); }} style={[st.tab, tab === t && st.tabOn]} accessibilityRole="tab">
             <Text style={[st.tabText, tab === t && { color: C.teal }]}>{t}</Text>
             {t === '仕事' && s.offer ? <View style={st.dot} /> : null}
           </Pressable>
         ))}
       </View>
       {toast ? <View style={st.toast} pointerEvents="none"><Text style={st.toastText}>{toast}</Text></View> : null}
-      <EventModal event={event} onPick={c => { const msg = c.effect(sRef.current); setEvent(null); setToast(msg); save(); redraw(); }} />
-      <DoneModal s={s} onNext={() => { sRef.current = L.nextLife(sRef.current); save(); setTab('ホーム'); redraw(); haptic('success'); }} />
+      <EventModal event={event} onPick={c => { T.track('event_pick', sRef.current, { id: event?.id || '', choice: event ? event.choices.indexOf(c) : -1 }); const msg = c.effect(sRef.current); setEvent(null); setToast(msg); save(); redraw(); }} />
+      <DoneModal s={s} onNext={() => { sRef.current = L.nextLife(sRef.current); T.track('next_life', sRef.current, { lives: sRef.current.lives, heir: sRef.current.heir }); save(); setTab('ホーム'); redraw(); haptic('success'); }} />
     </SafeAreaView>
   );
 }
@@ -440,6 +449,7 @@ function LogTab({ s, reset }: { s: L.State; reset: () => void }) {
           <Text key={i} style={st.logLine}>{Math.floor(L.START_AGE + l.week / L.WEEKS_PER_YEAR)}歳　{l.text}</Text>
         ))}
       </View>
+      <TrackSwitch />
       <Pressable style={[st.card, st.row]} onPress={() => router.push('/classic')}>
         <Text style={st.small}>前の版（部屋のライフ早回し）を開く</Text><Text style={st.link}>›</Text>
       </Pressable>
@@ -447,6 +457,19 @@ function LogTab({ s, reset }: { s: L.State; reset: () => void }) {
         <Text style={[st.btnText, !confirm && { color: C.ink }]}>{confirm ? '本当に最初からやり直す（経験も消える）' : '最初からやり直す'}</Text>
       </Pressable>
     </ScrollView>
+  );
+}
+
+function TrackSwitch() {
+  const [v, setV] = useState(T.trackEnabled());
+  return (
+    <Pressable style={[st.card, st.row]} accessibilityRole="switch" accessibilityState={{ checked: v }} onPress={() => { T.setTrackEnabled(!v); setV(!v); haptic(); }}>
+      <View style={{ flex: 1 }}>
+        <Text style={st.small}>遊び方の数字を送る：{v ? 'オン' : 'オフ'}</Text>
+        <Text style={[st.small, { fontSize: 11 }]}>ゲームの中の出来事と数字だけ（名前・連絡先は送りません）。改善に使います</Text>
+      </View>
+      <Text style={st.link}>{v ? '止める' : '送る'}</Text>
+    </Pressable>
   );
 }
 
