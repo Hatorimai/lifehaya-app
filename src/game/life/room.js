@@ -12,6 +12,43 @@ function box(w, h, d, m, r = 0.03) {
 }
 const at = (o, x, y, z, ry = 0) => { o.position.set(x, y, z); o.rotation.y = ry; return o; };
 
+// ── 手描きの模様（画像ファイルを使わず canvas で作る）──
+function canvasTex(w, h, draw, repeat = [1, 1]) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(...repeat);
+  tex.anisotropy = 4;
+  return tex;
+}
+// 木の床：板の継ぎ目と木目
+const woodTex = () => canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+  const rows = 8, rh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const shade = 236 + ((r * 37) % 5) * 4;
+    g.fillStyle = `rgb(${shade},${shade - 6},${shade - 14})`; g.fillRect(0, r * rh, w, rh - 2);
+    g.fillStyle = 'rgba(120,90,60,0.35)'; g.fillRect(0, r * rh + rh - 2, w, 2);
+    const off = ((r * 97) % 4) * 64; g.fillRect(off, r * rh, 2, rh);
+    g.strokeStyle = 'rgba(150,110,70,0.10)';
+    for (let k = 0; k < 3; k++) { g.beginPath(); const y = r * rh + 5 + k * 9; g.moveTo(0, y); g.bezierCurveTo(w * 0.3, y + 3, w * 0.6, y - 3, w, y + 1); g.stroke(); }
+  }
+}, [2, 2]);
+// 床に落ちる窓の光
+const glowTex = () => canvasTex(128, 128, (g, w, h) => {
+  const grd = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
+  grd.addColorStop(0, 'rgba(255,244,214,0.9)'); grd.addColorStop(1, 'rgba(255,244,214,0)');
+  g.fillStyle = grd; g.fillRect(0, 0, w, h);
+});
+// 部屋の下の、ふわっとした影
+const shadowTex = () => canvasTex(128, 128, (g, w, h) => {
+  const grd = g.createRadialGradient(w / 2, h / 2, 8, w / 2, h / 2, w / 2);
+  grd.addColorStop(0, 'rgba(60,40,20,0.35)'); grd.addColorStop(1, 'rgba(60,40,20,0)');
+  g.fillStyle = grd; g.fillRect(0, 0, w, h);
+});
+
 // ── 家具 ─────────────────────────────
 const F = {
   bed() {
@@ -156,11 +193,19 @@ function person({ shirt = 0x3f8f8a, pants = 0x3b4a5e, skin = 0xf2cfae, hair = 0x
   const face = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), mSkin); face.castShadow = true; head.add(face);
   const cap = new THREE.Mesh(new THREE.SphereGeometry(0.128, 16, 10, 0, PI * 2, 0, PI * 0.55), mHair);
   cap.rotation.x = -0.35; cap.position.z = -0.01; head.add(cap);
+  const eyes = [];
   for (const x of [-0.045, 0.045]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 6, 5), mat(0x2a2320)); eye.position.set(x, 0.0, 0.11); head.add(eye);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), mat(0x2a2320, { roughness: 0.3 })); eye.position.set(x, 0.0, 0.108); head.add(eye); eyes.push(eye);
+    const hi = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff })); hi.position.set(x + 0.006, 0.007, 0.124); head.add(hi);
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), mat(0xf0a49a, { roughness: 1 })); cheek.scale.set(1, 0.6, 0.3); cheek.position.set(x * 1.75, -0.04, 0.098); head.add(cheek);
   }
+  // 前髪
+  const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 8, 0, PI * 2, 0, PI * 0.32), mHair);
+  fringe.rotation.x = 0.55; fringe.position.set(0, 0.01, 0.012); head.add(fringe);
+  // 靴
+  for (const hip of legs) { const shoe = box(0.095, 0.05, 0.14, mat(0x3a2f28), 0.02); shoe.position.set(0, -0.29, 0.025); hip.add(shoe); }
   g.scale.setScalar(scale);
-  g.userData = { body, legs, arms, head, mShirt, mHair, mPants };
+  g.userData = { body, legs, arms, head, eyes, mShirt, mHair, mPants };
   return g;
 }
 
@@ -233,16 +278,43 @@ export function buildRoom(sky) {
   scene.add(new THREE.HemisphereLight(0xffffff, 0xc8b49a, 1.5));
   const sun = new THREE.DirectionalLight(0xfff4e0, 2.0);
   sun.position.set(2.5, 5, 3.5); sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.radius = 4;
   Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 15 });
   sun.shadow.bias = -0.0015;
   scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xbcd6ff, 0.45); fill.position.set(-4, 3, 2); scene.add(fill);
   const lampLight = new THREE.PointLight(0xffd9a0, 0, 4); lampLight.position.set(-1.3, 1.2, -0.1); scene.add(lampLight);
 
   const room = new THREE.Group(); scene.add(room);
   const S = 1.6;   // 部屋の半分の幅
   const floorMat = mat(0xe8d6bb), wallMat = mat(0xf6efe4), wallMat2 = mat(0xefe4d3);
+  const wood = woodTex();
+  if (wood) { floorMat.map = wood; floorMat.needsUpdate = true; }
   room.add(at(box(S * 2, 0.16, S * 2, floorMat, 0.02), 0, -0.08, 0));
+  // 幅木（壁と床の境目）
+  const trim = mat(0xd9c6a8);
+  room.add(at(box(S * 2, 0.08, 0.03, trim, 0.01), 0, 0.04, -S + 0.015));
+  room.add(at(box(0.03, 0.08, S * 2, trim, 0.01), -S + 0.015, 0.04, 0));
+  // 窓から床へ落ちる光
+  const gt = glowTex();
+  if (gt) {
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.9), new THREE.MeshBasicMaterial({ map: gt, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55 }));
+    glow.rotation.x = -PI / 2; glow.position.set(0.45, 0.005, -0.75); room.add(glow);
+    room.userData.glow = glow;
+  }
+  // 部屋の下の影（宙に浮いたジオラマに見せる）
+  const st = shadowTex();
+  if (st) {
+    const blob = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.MeshBasicMaterial({ map: st, transparent: true, depthWrite: false }));
+    blob.rotation.x = -PI / 2; blob.position.y = -0.7; scene.add(blob);
+  }
+  // 光の中を舞うほこり
+  const dustGeo = new THREE.BufferGeometry(), N = 40, dp = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) { dp[i * 3] = -0.2 + Math.random() * 1.3; dp[i * 3 + 1] = 0.2 + Math.random() * 1.4; dp[i * 3 + 2] = -1.4 + Math.random() * 1.2; }
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dp, 3));
+  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xfff6dc, size: 0.025, transparent: true, opacity: 0.7, depthWrite: false }));
+  room.add(dust);
   const base = at(box(S * 2 + 0.02, 0.5, S * 2 + 0.02, mat(0xb9a07e), 0.02), 0, -0.41, 0); room.add(base);
   const backWall = at(box(S * 2, 1.9, 0.12, wallMat, 0.02), 0, 0.95, -S - 0.06); room.add(backWall);
   const leftWall = at(box(0.12, 1.9, S * 2 + 0.12, wallMat2, 0.02), -S - 0.06, 0.95, -0.06); room.add(leftWall);
@@ -368,6 +440,15 @@ export function buildRoom(sky) {
     for (const k of kidObjs) if (k.obj.visible) k.update(dt, t);
     winGlass.material.color.copy(skyColor);
     cloud.position.x = 0.25 + sin(t * 0.15) * 0.3;
+    const pos = dust.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let y = pos.getY(i) + dt * 0.04; if (y > 1.7) y = 0.2;
+      pos.setY(i, y); pos.setX(i, pos.getX(i) + sin(t * 0.5 + i) * dt * 0.02);
+    }
+    pos.needsUpdate = true;
+    // まばたき
+    const blink = (t % 3.7) < 0.12 ? 0.15 : 1;
+    for (const p of [me, mate, ...kidObjs.map(k => k.obj)]) for (const e of p.userData.eyes || []) e.scale.y = blink;
     lampLight.intensity = info.tier >= 2 ? 0.6 : 0;
     const tv = sets.find(o => o.userData.screen);
     if (tv) tv.userData.screen.material.color.setHSL(0.55 + sin(t * 0.7) * 0.05, 0.5, 0.6 + sin(t * 2.3) * 0.05);
