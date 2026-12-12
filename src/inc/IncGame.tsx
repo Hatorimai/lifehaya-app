@@ -1,0 +1,527 @@
+// ライフ早回し（インクリメンタル版）の画面。計算は ./logic.ts、ここは見せ方と操作だけ。
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as L from './logic';
+
+const SAVE_KEY = 'lifehaya:inc:v1';
+const C = {
+  bg: '#fbf6ee', card: '#ffffff', ink: '#3b2f25', sub: '#8a7a6a', line: '#ece2d3',
+  green: '#4f8a5b', red: '#c8644a', blue: '#4a7fb0', gold: '#d9a441', teal: '#3f7f7a',
+  sleep: '#8fa8c8', work: '#d9a441', study: '#6aa57a', side: '#c98a5a', free: '#e8dcc8', house: '#cbbfae',
+};
+const SPEEDS = [0, 1, 3, 8];          // 0 = 止める。1 秒あたりの週
+const TABS = ['ホーム', '時間', '仕事', '成長', '記録'] as const;
+type Tab = (typeof TABS)[number];
+
+const haptic = (kind: 'light' | 'medium' | 'success' = 'light') => {
+  if (Platform.OS === 'web') return;
+  if (kind === 'success') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  else Haptics.impactAsync(kind === 'medium' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+};
+const sign = (n: number, unit = '') => `${n >= 0 ? '+' : ''}${unit === '万' ? L.money(n) : n.toFixed(0)}`;
+
+export default function IncGame() {
+  const sRef = useRef<L.State>(L.newGame());
+  const [, setTick] = useState(0);
+  const redraw = useCallback(() => setTick(t => t + 1), []);
+  const [loaded, setLoaded] = useState(false);
+  const [tab, setTab] = useState<Tab>('ホーム');
+  const [speed, setSpeed] = useState(1);
+  const [event, setEvent] = useState<L.Event | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const s = sRef.current;
+
+  // 読み込み・保存
+  useEffect(() => {
+    AsyncStorage.getItem(SAVE_KEY)
+      .then(raw => { const v = raw ? L.normalize(JSON.parse(raw)) : null; if (v) sRef.current = v; })
+      .catch(() => {})
+      .finally(() => { setLoaded(true); redraw(); });
+  }, [redraw]);
+  const save = useCallback(() => { AsyncStorage.setItem(SAVE_KEY, JSON.stringify(sRef.current)).catch(() => {}); }, []);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', st => { if (st !== 'active') save(); });
+    return () => sub.remove();
+  }, [save]);
+
+  // 時間を進める
+  const paused = !loaded || !!event || !!s.done || speed === 0;
+  useEffect(() => {
+    if (paused) return;
+    const perSec = SPEEDS[speed];
+    const id = setInterval(() => {
+      const st = sRef.current;
+      const beforeQual = st.qual, beforeRank = st.rank, hadOffer = !!st.offer;
+      const { event: ev } = L.step(st);
+      if (st.qual > beforeQual) { haptic('success'); setToast(`合格！「${L.QUALS[st.qual - 1]}」`); }
+      if (!hadOffer && st.offer) { haptic('medium'); setToast('昇進の話が来た！ 仕事タブで決めよう'); }
+      if (st.rank > beforeRank) haptic('success');
+      if (ev) { setEvent(ev); haptic('medium'); }
+      if (st.week % 8 === 0 || ev || st.done) save();
+      redraw();
+    }, 1000 / perSec);
+    return () => clearInterval(id);
+  }, [paused, speed, redraw, save]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const act = (fn: (st: L.State) => unknown, kind: 'light' | 'medium' | 'success' = 'light') => {
+    const ok = fn(sRef.current);
+    if (ok !== false) haptic(kind);
+    save();
+    redraw();
+  };
+
+  if (!loaded) return <View style={[st.fill, { backgroundColor: C.bg }]} />;
+
+  return (
+    <SafeAreaView edges={['top', 'bottom']} style={[st.fill, { backgroundColor: C.bg }]}>
+      <Header s={s} speed={speed} setSpeed={setSpeed} />
+      <View style={st.fill}>
+        {tab === 'ホーム' && <Home s={s} act={act} goto={setTab} />}
+        {tab === '時間' && <TimeTab s={s} act={act} />}
+        {tab === '仕事' && <WorkTab s={s} act={act} />}
+        {tab === '成長' && <GrowTab s={s} act={act} />}
+        {tab === '記録' && <LogTab s={s} reset={() => { sRef.current = L.newGame(); save(); redraw(); }} />}
+      </View>
+      <View style={st.tabs}>
+        {TABS.map(t => (
+          <Pressable key={t} onPress={() => { setTab(t); haptic(); }} style={[st.tab, tab === t && st.tabOn]} accessibilityRole="tab">
+            <Text style={[st.tabText, tab === t && { color: C.teal }]}>{t}</Text>
+            {t === '仕事' && s.offer ? <View style={st.dot} /> : null}
+          </Pressable>
+        ))}
+      </View>
+      {toast ? <View style={st.toast} pointerEvents="none"><Text style={st.toastText}>{toast}</Text></View> : null}
+      <EventModal event={event} onPick={c => { const msg = c.effect(sRef.current); setEvent(null); setToast(msg); save(); redraw(); }} />
+      <DoneModal s={s} onNext={() => { sRef.current = L.nextLife(sRef.current); save(); setTab('ホーム'); redraw(); haptic('success'); }} />
+    </SafeAreaView>
+  );
+}
+
+function Header({ s, speed, setSpeed }: { s: L.State; speed: number; setSpeed: (n: number) => void }) {
+  const lifePct = (L.age(s) - L.START_AGE) / (L.END_AGE - L.START_AGE);
+  return (
+    <View style={st.header}>
+      <View style={st.row}>
+        <Text style={st.age}>{L.ageText(s)}</Text>
+        <View style={st.speeds}>
+          {SPEEDS.map((v, i) => (
+            <Pressable key={i} onPress={() => { setSpeed(i); haptic(); }} style={[st.speed, speed === i && st.speedOn]} accessibilityLabel={i === 0 ? '止める' : `${v}倍`}>
+              <Text style={[st.speedText, speed === i && { color: '#fff' }]}>{i === 0 ? 'Ⅱ' : '▶'.repeat(i)}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <View style={st.lifeBar}><View style={[st.lifeFill, { width: `${lifePct * 100}%` }]} /></View>
+    </View>
+  );
+}
+
+function Meter({ label, value, color }: { label: string; value: number; color: string }) {
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={st.row}><Text style={st.small}>{label}</Text><Text style={st.smallBold}>{Math.round(value)}</Text></View>
+      <View style={st.meter}><View style={[st.meterFill, { width: `${value}%`, backgroundColor: color }]} /></View>
+    </View>
+  );
+}
+
+function DayBar({ s }: { s: L.State }) {
+  const a = s.alloc, hw = L.houseworkHours(s), free = Math.max(0, L.freeHours(s));
+  const parts = [
+    { k: '睡眠', h: a.sleep, c: C.sleep }, { k: '仕事', h: a.work, c: C.work }, { k: '勉強', h: a.study, c: C.study },
+    { k: '副業', h: a.side, c: C.side }, { k: '家事', h: hw, c: C.house }, { k: '自由', h: free, c: C.free },
+  ];
+  return (
+    <View>
+      <View style={st.dayBar}>
+        {parts.filter(p => p.h > 0).map(p => <View key={p.k} style={{ flex: p.h, backgroundColor: p.c }} />)}
+      </View>
+      <View style={[st.row, { flexWrap: 'wrap', gap: 8, marginTop: 6 }]}>
+        {parts.map(p => (
+          <View key={p.k} style={[st.row, { gap: 4 }]}>
+            <View style={[st.chip, { backgroundColor: p.c }]} />
+            <Text style={st.small}>{p.k} {Number(p.h.toFixed(1))}h</Text>
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function TapButton({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown) => void }) {
+  const scale = useRef(new Animated.Value(1)).current;
+  const [pops, setPops] = useState<{ id: number; text: string; y: Animated.Value }[]>([]);
+  const onPress = () => {
+    let gain = 0;
+    act(st => { gain = L.tap(st); });
+    Animated.sequence([
+      Animated.timing(scale, { toValue: 0.93, duration: 60, useNativeDriver: Platform.OS !== 'web' }),
+      Animated.spring(scale, { toValue: 1, friction: 3, useNativeDriver: Platform.OS !== 'web' }),
+    ]).start();
+    const y = new Animated.Value(0), id = Date.now() + Math.random();
+    setPops(p => [...p.slice(-5), { id, text: `+${L.money(gain)}`, y }]);
+    Animated.timing(y, { toValue: -60, duration: 700, useNativeDriver: Platform.OS !== 'web' }).start(() => setPops(p => p.filter(x => x.id !== id)));
+  };
+  return (
+    <View style={{ alignItems: 'center', marginVertical: 8 }}>
+      <Animated.View style={{ transform: [{ scale }] }}>
+        <Pressable onPress={onPress} style={st.tapBtn} accessibilityRole="button" accessibilityLabel="がんばる">
+          <Text style={st.tapText}>がんばる</Text>
+          <Text style={st.tapSub}>タップで +{L.money(L.wage(s) * 0.5)}</Text>
+        </Pressable>
+      </Animated.View>
+      {pops.map(p => (
+        <Animated.Text key={p.id} style={[st.pop, { transform: [{ translateY: p.y }], opacity: p.y.interpolate({ inputRange: [-60, 0], outputRange: [0, 1] }) }]}>{p.text}</Animated.Text>
+      ))}
+    </View>
+  );
+}
+
+function Home({ s, act, goto }: { s: L.State; act: (fn: (st: L.State) => unknown) => void; goto: (t: Tab) => void }) {
+  const net = L.weekNet(s);
+  return (
+    <ScrollView contentContainerStyle={st.pad}>
+      <View style={st.card}>
+        <Text style={st.small}>総資産</Text>
+        <Text style={st.big}>{L.money(L.netWorth(s))}</Text>
+        <Text style={[st.smallBold, { color: net >= 0 ? C.green : C.red }]}>1週間で {sign(net, '万')}</Text>
+        <View style={[st.row, { marginTop: 10, gap: 6 }]}>
+          <Text style={st.small}>現金 {L.money(s.cash)}</Text>
+          <Text style={st.small}>積立 {L.money(s.fund)}</Text>
+          {L.bizIncome(s) > 0 ? <Text style={st.small}>事業 +{L.money(L.bizIncome(s))}/週</Text> : null}
+        </View>
+      </View>
+      <View style={[st.card, st.row, { gap: 14 }]}>
+        <Meter label="健康" value={s.health} color={C.green} />
+        <Meter label="しあわせ" value={s.happy} color={C.gold} />
+      </View>
+      <TapButton s={s} act={act} />
+      {s.offer ? (
+        <Pressable style={[st.card, { borderColor: C.gold, borderWidth: 2 }]} onPress={() => goto('仕事')}>
+          <Text style={st.h2}>昇進の話が来ている</Text>
+          <Text style={st.small}>「{L.RANKS[s.offer.rank].name}」にならないか？ 仕事タブで決めよう（あと {s.offer.weeksLeft} 週）</Text>
+        </Pressable>
+      ) : null}
+      <Pressable style={st.card} onPress={() => goto('時間')}>
+        <View style={st.row}><Text style={st.h2}>1日の使い方</Text><Text style={st.link}>変える ›</Text></View>
+        <DayBar s={s} />
+      </Pressable>
+      <View style={st.card}>
+        <Text style={st.h2}>最近のこと</Text>
+        {s.log.slice(0, 4).map((l, i) => <Text key={i} style={st.logLine}>・{l.text}</Text>)}
+      </View>
+    </ScrollView>
+  );
+}
+
+const ALLOC_ROWS: { key: keyof L.Alloc; name: string; color: string; note: string }[] = [
+  { key: 'sleep', name: '睡眠', color: C.sleep, note: '7時間より短いと、健康が下がっていく' },
+  { key: 'work', name: '仕事', color: C.work, note: '8時間を超えると残業（1.25倍）。体と気持ちが削られる' },
+  { key: 'study', name: '勉強', color: C.study, note: '資格が取れると時給が上がる。いまは自由時間が減る' },
+  { key: 'side', name: '副業', color: C.side, note: '稼げて、腕が上がると自分の事業が開ける' },
+];
+
+function Delta({ v, unit }: { v: number; unit: string }) {
+  if (Math.abs(v) < 0.05) return <Text style={st.tiny}>{unit} ±0</Text>;
+  return <Text style={[st.tiny, { color: v > 0 ? C.green : C.red }]}>{unit} {unit === 'お金' ? `${sign(v, '万')}/週` : `${v > 0 ? '+' : ''}${v.toFixed(0)}`}</Text>;
+}
+
+function TimeTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown) => void }) {
+  const free = L.freeHours(s);
+  const set = (key: keyof L.Alloc, d: number) =>
+    act(st => (L.canSet(st, key, st.alloc[key] + d) ? ((st.alloc[key] += d), true) : false));
+  return (
+    <ScrollView contentContainerStyle={st.pad}>
+      <View style={st.card}>
+        <Text style={st.h2}>1日は24時間</Text>
+        <Text style={st.small}>何かに時間を足すと、自由時間が減る。自由時間はしあわせのもと。</Text>
+        <View style={{ height: 8 }} />
+        <DayBar s={s} />
+        <Text style={[st.smallBold, { marginTop: 8 }]}>自由時間 {free.toFixed(1)} 時間（家事 {L.houseworkHours(s).toFixed(1)} 時間）</Text>
+      </View>
+      {ALLOC_ROWS.map(r => {
+        const up = L.previewDelta(s, r.key, 1);
+        const canUp = L.canSet(s, r.key, s.alloc[r.key] + 1), canDown = L.canSet(s, r.key, s.alloc[r.key] - 1);
+        return (
+          <View key={r.key} style={st.card}>
+            <View style={st.row}>
+              <View style={[st.row, { gap: 8 }]}>
+                <View style={[st.chip, { backgroundColor: r.color, width: 14, height: 14 }]} />
+                <Text style={st.h2}>{r.name}</Text>
+              </View>
+              <View style={[st.row, { gap: 10 }]}>
+                <Pressable disabled={!canDown} onPress={() => set(r.key, -1)} style={[st.step, !canDown && st.off]} accessibilityLabel={`${r.name}を1時間減らす`}><Text style={st.stepText}>−</Text></Pressable>
+                <Text style={st.hours}>{s.alloc[r.key]}h</Text>
+                <Pressable disabled={!canUp} onPress={() => set(r.key, 1)} style={[st.step, !canUp && st.off]} accessibilityLabel={`${r.name}を1時間増やす`}><Text style={st.stepText}>＋</Text></Pressable>
+              </View>
+            </View>
+            <Text style={st.tiny}>{r.note}</Text>
+            <View style={[st.row, { justifyContent: 'flex-start', gap: 12, marginTop: 4 }]}>
+              <Text style={st.tiny}>+1時間すると →</Text>
+              <Delta v={up.money} unit="お金" />
+              <Delta v={up.happy} unit="しあわせ" />
+              <Delta v={up.health} unit="健康" />
+            </View>
+            {r.key === 'study' ? <StudyInvest s={s} /> : null}
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function StudyInvest({ s }: { s: L.State }) {
+  if (s.qual >= L.QUALS.length) return <Text style={st.tiny}>資格はすべて取った</Text>;
+  const w = L.weeksToQual(s), gain = L.qualLifetimeGain(s);
+  return (
+    <View style={st.invest}>
+      <Text style={st.tinyBold}>時間の投資：次は「{L.QUALS[s.qual]}」</Text>
+      <Text style={st.tiny}>{Number.isFinite(w) ? `このままだと あと約 ${w} 週（${(w / 52).toFixed(1)} 年）` : '勉強時間が 0 なので進まない'}</Text>
+      <Text style={[st.tiny, { color: C.green }]}>合格すると 65 歳までに 約 +{L.money(gain)}</Text>
+    </View>
+  );
+}
+
+function Progress({ value, color = C.teal }: { value: number; color?: string }) {
+  return <View style={st.meter}><View style={[st.meterFill, { width: `${Math.min(100, value * 100)}%`, backgroundColor: color }]} /></View>;
+}
+
+function WorkTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k?: 'light' | 'medium' | 'success') => void }) {
+  const years = (s.week - s.rankSince) / L.WEEKS_PER_YEAR;
+  const top = s.rank >= L.RANKS.length - 1;
+  const sideLv = L.sideLevel(s), nextSide = 50 * (sideLv + 1) ** 2, prevSide = 50 * sideLv ** 2;
+  return (
+    <ScrollView contentContainerStyle={st.pad}>
+      {s.offer ? (
+        <View style={[st.card, { borderColor: C.gold, borderWidth: 2 }]}>
+          <Text style={st.h2}>昇進の話</Text>
+          <Text style={st.small}>「{L.RANKS[s.offer.rank].name}」になると、時給 ×{L.RANKS[s.offer.rank].mult}。そのぶん責任が重くなり、しあわせが少し下がりやすい。</Text>
+          <Text style={st.tiny}>返事の期限まで あと {s.offer.weeksLeft} 週（断っても、1年後にまた話が来る）</Text>
+          <View style={[st.row, { gap: 10, marginTop: 10 }]}>
+            <Pressable style={[st.btn, { backgroundColor: C.teal, flex: 1 }]} onPress={() => act(L.acceptOffer, 'success')}><Text style={st.btnText}>受ける</Text></Pressable>
+            <Pressable style={[st.btn, { backgroundColor: C.line, flex: 1 }]} onPress={() => act(L.declineOffer)}><Text style={[st.btnText, { color: C.ink }]}>断る</Text></Pressable>
+          </View>
+        </View>
+      ) : null}
+      <View style={st.card}>
+        <Text style={st.h2}>いまの仕事</Text>
+        <Text style={st.big2}>{L.RANKS[s.rank].name}</Text>
+        <Text style={st.small}>時給 {L.money(L.wage(s))}（段 ×{L.RANKS[s.rank].mult}・資格 ×{L.qualMult(s.qual).toFixed(2)}{s.heir ? `・経験 ×${L.heirMult(s).toFixed(2)}` : ''}）</Text>
+        <Text style={st.small}>仕事の稼ぎ {L.money(L.workIncome(s))}/週</Text>
+        <View style={{ marginTop: 10 }}>
+          {L.RANKS.map((r, i) => (
+            <View key={r.name} style={[st.row, st.ladder, i === s.rank && st.ladderOn]}>
+              <Text style={[st.small, i <= s.rank && { color: C.ink, fontWeight: '700' }]}>{i < s.rank ? '✓ ' : i === s.rank ? '● ' : '　'}{r.name}</Text>
+              <Text style={st.tiny}>×{r.mult}</Text>
+            </View>
+          ))}
+        </View>
+        {!top ? (
+          <View style={st.invest}>
+            <Text style={st.tinyBold}>次の昇進の話が来る条件</Text>
+            <Text style={st.tiny}>{years >= L.promoYears(s.rank) ? '✓' : '・'} いまの段で {L.promoYears(s.rank)} 年（いま {years.toFixed(1)} 年）</Text>
+            <Text style={st.tiny}>{s.qual >= L.promoQual(s.rank) ? '✓' : '・'} 資格 {L.promoQual(s.rank)} つ（いま {s.qual}）</Text>
+            <Text style={st.tiny}>{s.alloc.work >= 6 ? '✓' : '・'} 仕事 6 時間/日 以上</Text>
+          </View>
+        ) : null}
+      </View>
+      <View style={st.card}>
+        <Text style={st.h2}>資格</Text>
+        <Text style={st.small}>取った資格 {s.qual} / {L.QUALS.length}（1つごとに時給 +8%）</Text>
+        {s.qual < L.QUALS.length ? (
+          <>
+            <Text style={[st.tiny, { marginTop: 6 }]}>次：{L.QUALS[s.qual]}（{Math.floor(s.studyXp)} / {L.qualNeed(s.qual)} 時間）</Text>
+            <Progress value={s.studyXp / L.qualNeed(s.qual)} color={C.study} />
+          </>
+        ) : null}
+      </View>
+      <View style={st.card}>
+        <Text style={st.h2}>副業の腕</Text>
+        <Text style={st.small}>Lv {sideLv}・時給 {L.money(L.sideRate(s))}・稼ぎ {L.money(L.sideIncome(s))}/週</Text>
+        <Text style={[st.tiny, { marginTop: 6 }]}>次の Lv まで（{Math.floor(s.sideXp)} / {nextSide} 時間）</Text>
+        <Progress value={(s.sideXp - prevSide) / (nextSide - prevSide)} color={C.side} />
+        <Text style={st.tiny}>副業の時間が積み上がると、成長タブで自分の事業を始められる</Text>
+      </View>
+    </ScrollView>
+  );
+}
+
+function GrowTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k?: 'light' | 'medium' | 'success') => void }) {
+  return (
+    <ScrollView contentContainerStyle={st.pad}>
+      <Text style={st.section}>暮らしの道具（お金で時間と伸びを買う）</Text>
+      {L.UPGRADES.map(u => {
+        const n = L.lv(s.ups, u.id), max = n >= u.max, cost = L.upCost(s, u.id), can = !max && s.cash >= cost;
+        return (
+          <View key={u.id} style={[st.card, st.row]}>
+            <View style={{ flex: 1 }}>
+              <Text style={st.h3}>{u.name} <Text style={st.tiny}>Lv {n}/{u.max}</Text></Text>
+              <Text style={st.tiny}>{u.desc}</Text>
+            </View>
+            <Pressable disabled={!can} onPress={() => act(st2 => L.buyUp(st2, u.id), 'medium')} style={[st.buy, !can && st.off]}>
+              <Text style={st.buyText}>{max ? '最大' : L.money(cost)}</Text>
+            </Pressable>
+          </View>
+        );
+      })}
+      <Text style={st.section}>自分の事業（持つほど毎週お金が入る）</Text>
+      {L.BIZ.map(b => {
+        const n = L.lv(s.biz, b.id), open = s.sideXp >= b.needSide, cost = L.bizCost(s, b.id), can = open && s.cash >= cost;
+        return (
+          <View key={b.id} style={[st.card, st.row, !open && { opacity: 0.55 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={st.h3}>{open ? b.name : '？？？'} <Text style={st.tiny}>×{n}</Text></Text>
+              <Text style={st.tiny}>{open ? `1つで +${L.money(b.income)}/週（いま +${L.money(n * b.income)}/週）` : `副業 ${b.needSide} 時間で開く（いま ${Math.floor(s.sideXp)}）`}</Text>
+            </View>
+            <Pressable disabled={!can} onPress={() => act(st2 => L.buyBiz(st2, b.id), 'medium')} style={[st.buy, !can && st.off]}>
+              <Text style={st.buyText}>{L.money(cost)}</Text>
+            </Pressable>
+          </View>
+        );
+      })}
+      <Text style={st.section}>積立（余ったお金のうち、投資に回す割合）</Text>
+      <View style={[st.card, st.row, { gap: 8 }]}>
+        {[0, 0.2, 0.5, 0.8].map(r => (
+          <Pressable key={r} onPress={() => act(st2 => { st2.saveRate = r; })} style={[st.seg, s.saveRate === r && st.segOn]}>
+            <Text style={[st.small, s.saveRate === r && { color: '#fff', fontWeight: '700' }]}>{r * 100}%</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={[st.tiny, { marginHorizontal: 4 }]}>積立は年 5% くらいで増えるが、ときどき大きく下がる。現金が足りなくなると積立から崩す。</Text>
+    </ScrollView>
+  );
+}
+
+function LogTab({ s, reset }: { s: L.State; reset: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <ScrollView contentContainerStyle={st.pad}>
+      <View style={st.card}>
+        <Text style={st.h2}>この人生</Text>
+        <Text style={st.small}>{s.lives + 1} 回目の人生・受け継いだ経験 {s.heir}（稼ぎ ×{L.heirMult(s).toFixed(2)}）</Text>
+        <Text style={st.small}>生涯の稼ぎ {L.money(s.earned)}・平均しあわせ {L.avgHappy(s).toFixed(0)}・がんばった回数 {s.taps}</Text>
+        {s.best > 0 ? <Text style={st.small}>これまでの最高の総資産 {L.money(s.best)}</Text> : null}
+      </View>
+      <View style={st.card}>
+        <Text style={st.h2}>年表</Text>
+        {s.log.map((l, i) => (
+          <Text key={i} style={st.logLine}>{Math.floor(L.START_AGE + l.week / L.WEEKS_PER_YEAR)}歳　{l.text}</Text>
+        ))}
+      </View>
+      <Pressable style={[st.card, st.row]} onPress={() => router.push('/classic')}>
+        <Text style={st.small}>前の版（部屋のライフ早回し）を開く</Text><Text style={st.link}>›</Text>
+      </Pressable>
+      <Pressable style={[st.btn, { backgroundColor: confirm ? C.red : C.line, marginTop: 8 }]} onPress={() => (confirm ? (reset(), setConfirm(false)) : setConfirm(true))}>
+        <Text style={[st.btnText, !confirm && { color: C.ink }]}>{confirm ? '本当に最初からやり直す（経験も消える）' : '最初からやり直す'}</Text>
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+function EventModal({ event, onPick }: { event: L.Event | null; onPick: (c: L.Choice) => void }) {
+  return (
+    <Modal visible={!!event} transparent animationType="fade">
+      <View style={st.shade}>
+        {event ? (
+          <View style={st.sheet}>
+            <Text style={st.h2}>{event.title}</Text>
+            <Text style={[st.small, { marginVertical: 8 }]}>{event.text}</Text>
+            {event.choices.map(c => (
+              <Pressable key={c.label} style={[st.btn, { backgroundColor: C.teal, marginTop: 8 }]} onPress={() => { haptic(); onPick(c); }}>
+                <Text style={st.btnText}>{c.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </Modal>
+  );
+}
+
+function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
+  const d = s.done;
+  return (
+    <Modal visible={!!d} transparent animationType="slide">
+      <View style={st.shade}>
+        {d ? (
+          <View style={st.sheet}>
+            <Text style={st.h2}>{d.reason === 'age' ? '人生をやり切った' : '体をこわしてしまった'}</Text>
+            <Text style={[st.small, { marginTop: 6 }]}>{Math.floor(L.age(s))}歳・総資産 {L.money(L.netWorth(s))}</Text>
+            <Text style={st.small}>平均しあわせ {L.avgHappy(s).toFixed(0)}・資格 {s.qual}・{L.RANKS[s.rank].name}</Text>
+            <Text style={[st.big2, { marginTop: 10 }]}>経験 +{d.points}</Text>
+            <Text style={st.tiny}>次の人生は、稼ぎが ×{(1 + 0.05 * (s.heir + d.points)).toFixed(2)} から始まる。お金だけでなく、しあわせ・資格・仕事の段も経験になる。</Text>
+            <Pressable style={[st.btn, { backgroundColor: C.teal, marginTop: 14 }]} onPress={onNext}>
+              <Text style={st.btnText}>次の人生へ</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    </Modal>
+  );
+}
+
+const st = StyleSheet.create({
+  fill: { flex: 1 },
+  pad: { padding: 14, paddingBottom: 30, gap: 10 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  header: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 },
+  age: { fontSize: 22, fontWeight: '800', color: C.ink },
+  speeds: { flexDirection: 'row', gap: 4 },
+  speed: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: C.line },
+  speedOn: { backgroundColor: C.teal },
+  speedText: { fontSize: 11, color: C.ink, fontWeight: '700' },
+  lifeBar: { height: 5, borderRadius: 3, backgroundColor: C.line, marginTop: 8, overflow: 'hidden' },
+  lifeFill: { height: '100%', backgroundColor: C.teal },
+  card: { backgroundColor: C.card, borderRadius: 18, padding: 14, shadowColor: '#7a5a3a', shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
+  big: { fontSize: 38, fontWeight: '900', color: C.ink, marginVertical: 2 },
+  big2: { fontSize: 26, fontWeight: '900', color: C.ink, marginVertical: 4 },
+  h2: { fontSize: 17, fontWeight: '800', color: C.ink },
+  h3: { fontSize: 15, fontWeight: '800', color: C.ink },
+  small: { fontSize: 13, color: C.sub },
+  smallBold: { fontSize: 13, color: C.ink, fontWeight: '700' },
+  tiny: { fontSize: 11.5, color: C.sub, marginTop: 2 },
+  tinyBold: { fontSize: 12, color: C.ink, fontWeight: '700' },
+  link: { fontSize: 13, color: C.teal, fontWeight: '700' },
+  section: { fontSize: 13, color: C.sub, fontWeight: '700', marginTop: 6, marginHorizontal: 4 },
+  meter: { height: 8, borderRadius: 4, backgroundColor: C.line, overflow: 'hidden', marginTop: 4 },
+  meterFill: { height: '100%', borderRadius: 4 },
+  dayBar: { flexDirection: 'row', height: 18, borderRadius: 9, overflow: 'hidden', marginTop: 8 },
+  chip: { width: 10, height: 10, borderRadius: 3 },
+  tapBtn: { width: 168, height: 168, borderRadius: 84, backgroundColor: C.gold, alignItems: 'center', justifyContent: 'center', shadowColor: '#a0702a', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4, borderWidth: 6, borderColor: '#f2d28a' },
+  tapText: { fontSize: 26, fontWeight: '900', color: '#fff' },
+  tapSub: { fontSize: 12, color: '#fff8e6', marginTop: 4 },
+  pop: { position: 'absolute', top: 10, fontSize: 18, fontWeight: '900', color: C.green },
+  step: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.teal, alignItems: 'center', justifyContent: 'center' },
+  stepText: { color: '#fff', fontSize: 22, fontWeight: '800', marginTop: -2 },
+  hours: { fontSize: 20, fontWeight: '900', color: C.ink, minWidth: 40, textAlign: 'center' },
+  off: { opacity: 0.3 },
+  invest: { backgroundColor: '#f4f0e6', borderRadius: 12, padding: 10, marginTop: 8 },
+  ladder: { paddingVertical: 5, paddingHorizontal: 8, borderRadius: 8 },
+  ladderOn: { backgroundColor: '#e6f0ee' },
+  btn: { borderRadius: 14, paddingVertical: 13, alignItems: 'center' },
+  btnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  buy: { backgroundColor: C.teal, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, minWidth: 86, alignItems: 'center' },
+  buyText: { color: '#fff', fontWeight: '800', fontSize: 13 },
+  seg: { flex: 1, paddingVertical: 10, borderRadius: 10, backgroundColor: C.line, alignItems: 'center' },
+  segOn: { backgroundColor: C.teal },
+  tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card, paddingHorizontal: 6, paddingTop: 6 },
+  tab: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 12 },
+  tabOn: { backgroundColor: '#e6f0ee' },
+  tabText: { fontSize: 13, fontWeight: '800', color: C.sub },
+  dot: { position: 'absolute', top: 6, right: 14, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
+  toast: { position: 'absolute', top: 70, left: 20, right: 20, backgroundColor: C.ink, borderRadius: 14, padding: 12, alignItems: 'center' },
+  toastText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  shade: { flex: 1, backgroundColor: 'rgba(40,30,20,0.45)', justifyContent: 'flex-end' },
+  sheet: { backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: 40 },
+  logLine: { fontSize: 12.5, color: C.ink, marginTop: 4 },
+});
