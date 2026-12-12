@@ -35,34 +35,42 @@ export default function IncGame() {
   const [speed, setSpeed] = useState(1);
   const [event, setEvent] = useState<L.Event | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [away, setAway] = useState<L.AwaySummary | null>(null);
   const s = sRef.current;
 
   // 読み込み・保存
   useEffect(() => {
     AsyncStorage.getItem(SAVE_KEY)
-      .then(raw => { const v = raw ? L.normalize(JSON.parse(raw)) : null; if (v) sRef.current = v; })
+      .then(raw => {
+        const v = raw ? L.normalize(JSON.parse(raw)) : null;
+        if (!v) return;
+        sRef.current = v;
+        const sum = L.runAway(v, L.awayWeeks(v.savedAt, Date.now()));
+        if (sum && sum.weeks > 0) { setAway(sum); T.track('away', v, { weeks: sum.weeks, worth: sum.worth }); }
+      })
       .catch(() => {})
       .finally(() => {
         setLoaded(true); redraw();
         T.initTrack().then(() => T.track('open', sRef.current, { lives: sRef.current.lives, heir: sRef.current.heir }));
       });
   }, [redraw]);
-  const save = useCallback(() => { AsyncStorage.setItem(SAVE_KEY, JSON.stringify(sRef.current)).catch(() => {}); }, []);
+  const save = useCallback(() => { sRef.current.savedAt = Date.now(); AsyncStorage.setItem(SAVE_KEY, JSON.stringify(sRef.current)).catch(() => {}); }, []);
   useEffect(() => {
     const sub = AppState.addEventListener('change', st => { if (st !== 'active') { save(); T.track('leave', sRef.current); T.flush(); } });
     return () => sub.remove();
   }, [save]);
 
   // 時間を進める
-  const paused = !loaded || !!event || !!s.done || speed === 0;
+  const paused = !loaded || !!event || !!away || !!s.done || speed === 0;
   useEffect(() => {
     if (paused) return;
     const perSec = SPEEDS[speed];
     const id = setInterval(() => {
       const st = sRef.current;
       const beforeQual = st.qual, beforeRank = st.rank, hadOffer = !!st.offer, b = T.snap(st);
-      const { event: ev } = L.step(st);
+      const { event: ev, opened } = L.step(st);
       T.diff(b, st);
+      if (opened.length) { haptic('success'); setToast(`新しく「${opened.join('」「')}」が選べるようになった！ 成長タブへ`); for (const o of opened) T.track('unlock', st, { name: o }); }
       if (ev) T.track('event', st, { id: ev.id });
       if (st.week % 260 === 0) T.track('year5', st, { rank: st.rank, qual: st.qual, health: Math.round(st.health), happy: Math.round(st.happy), net: L.weekNet(st), speed });
       if (st.qual > beforeQual) { haptic('success'); setToast(`合格！「${L.QUALS[st.qual - 1]}」`); }
@@ -112,6 +120,7 @@ export default function IncGame() {
       </View>
       {toast ? <View style={st.toast} pointerEvents="none"><Text style={st.toastText}>{toast}</Text></View> : null}
       <EventModal event={event} onPick={c => { T.track('event_pick', sRef.current, { id: event?.id || '', choice: event ? event.choices.indexOf(c) : -1 }); const msg = c.effect(sRef.current); setEvent(null); setToast(msg); save(); redraw(); }} />
+      <AwayModal sum={away} onClose={() => { setAway(null); save(); haptic(); }} />
       <DoneModal s={s} onNext={() => { sRef.current = L.nextLife(sRef.current); T.track('next_life', sRef.current, { lives: sRef.current.lives, heir: sRef.current.heir }); save(); setTab('ホーム'); redraw(); haptic('success'); }} />
     </SafeAreaView>
   );
@@ -392,30 +401,30 @@ function GrowTab({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown, k
     <ScrollView contentContainerStyle={st.pad}>
       <Text style={st.section}>暮らしの道具（お金で時間と伸びを買う）</Text>
       {L.UPGRADES.map(u => {
-        const n = L.lv(s.ups, u.id), max = n >= u.max, cost = L.upCost(s, u.id), can = !max && s.cash >= cost;
+        const open = L.isOpen(s, u.id), n = L.lv(s.ups, u.id), max = n >= u.max, cost = L.upCost(s, u.id), can = open && !max && s.cash >= cost;
         return (
-          <View key={u.id} style={[st.card, st.row]}>
+          <View key={u.id} style={[st.card, st.row, !open && { opacity: 0.55 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={st.h3}>{u.name} <Text style={st.tiny}>Lv {n}/{u.max}</Text></Text>
-              <Text style={st.tiny}>{u.desc}</Text>
+              <Text style={st.h3}>{open ? u.name : '？？？'} {open ? <Text style={st.tiny}>Lv {n}/{u.max}</Text> : null}</Text>
+              <Text style={st.tiny}>{open ? u.desc : `開く条件：${L.UNLOCKS[u.id].hint}`}</Text>
             </View>
             <Pressable disabled={!can} onPress={() => act(st2 => L.buyUp(st2, u.id), 'medium')} style={[st.buy, !can && st.off]}>
-              <Text style={st.buyText}>{max ? '最大' : L.money(cost)}</Text>
+              <Text style={st.buyText}>{!open ? 'まだ' : max ? '最大' : L.money(cost)}</Text>
             </Pressable>
           </View>
         );
       })}
       <Text style={st.section}>自分の事業（持つほど毎週お金が入る）</Text>
       {L.BIZ.map(b => {
-        const n = L.lv(s.biz, b.id), open = s.sideXp >= b.needSide, cost = L.bizCost(s, b.id), can = open && s.cash >= cost;
+        const n = L.lv(s.biz, b.id), open = L.isOpen(s, b.id), cost = L.bizCost(s, b.id), can = open && s.cash >= cost;
         return (
           <View key={b.id} style={[st.card, st.row, !open && { opacity: 0.55 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={st.h3}>{open ? b.name : '？？？'} <Text style={st.tiny}>×{n}</Text></Text>
-              <Text style={st.tiny}>{open ? `1つで +${L.money(b.income)}/週（いま +${L.money(n * b.income)}/週）` : `副業 ${b.needSide} 時間で開く（いま ${Math.floor(s.sideXp)}）`}</Text>
+              <Text style={st.h3}>{open ? b.name : '？？？'} {open ? <Text style={st.tiny}>×{n}</Text> : null}</Text>
+              <Text style={st.tiny}>{open ? `1つで +${L.money(b.income)}/週（いま +${L.money(n * b.income)}/週）` : `開く条件：${L.UNLOCKS[b.id].hint}（いま ${Math.floor(s.sideXp)} 時間）`}</Text>
             </View>
             <Pressable disabled={!can} onPress={() => act(st2 => L.buyBiz(st2, b.id), 'medium')} style={[st.buy, !can && st.off]}>
-              <Text style={st.buyText}>{L.money(cost)}</Text>
+              <Text style={st.buyText}>{open ? L.money(cost) : 'まだ'}</Text>
             </Pressable>
           </View>
         );
@@ -493,6 +502,48 @@ function EventModal({ event, onPick }: { event: L.Event | null; onPick: (c: L.Ch
   );
 }
 
+function GradeCard({ s }: { s: L.State }) {
+  const g = L.lifeGrade(s);
+  return (
+    <View style={[st.card, { marginTop: 10, backgroundColor: C.bg }]} accessibilityLabel={`総合評価 ${g.grade}`}>
+      <View style={st.row}>
+        <Text style={st.h3}>人生の総合評価</Text>
+        <Text style={{ fontSize: 34, fontWeight: '900', color: C.teal }}>{g.grade}<Text style={st.small}>  {g.total}/100</Text></Text>
+      </View>
+      {g.parts.map(p => (
+        <View key={p.key} style={{ marginTop: 4 }}>
+          <View style={st.row}><Text style={st.tiny}>{p.key}</Text><Text style={st.tiny}>{p.pts}/25</Text></View>
+          <Progress value={p.pts / 25} color={C.gold} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function AwayModal({ sum, onClose }: { sum: L.AwaySummary | null; onClose: () => void }) {
+  return (
+    <Modal visible={!!sum} transparent animationType="fade">
+      <View style={st.shade}>
+        {sum ? (
+          <View style={st.sheet}>
+            <Text style={st.h2}>離れていた間に</Text>
+            <Text style={[st.small, { marginTop: 4 }]}>{sum.weeks >= 52 ? '1 年' : `${sum.weeks} 週`}すすんだ（1 分 = 1 週・最大 1 年）</Text>
+            <Text style={[st.big2, { marginTop: 10, color: sum.worth >= 0 ? C.green : C.red }]}>総資産 {sign(sum.worth, '万')}</Text>
+            <Text style={st.small}>稼ぎ {L.money(sum.earned)}・健康 {sign(sum.health)}・しあわせ {sign(sum.happy)}</Text>
+            {sum.qual > 0 ? <Text style={st.small}>資格に {sum.qual} つ合格</Text> : null}
+            {sum.opened.length ? <Text style={st.small}>新しく選べる：{sum.opened.join('・')}</Text> : null}
+            {sum.offer ? <Text style={[st.small, { color: C.gold, fontWeight: '800' }]}>昇進の話が来ています（仕事タブで決めよう）</Text> : null}
+            {sum.done ? <Text style={[st.small, { color: C.red }]}>この人生が終わりました</Text> : null}
+            <Pressable style={[st.btn, { backgroundColor: C.teal, marginTop: 14 }]} onPress={onClose}>
+              <Text style={st.btnText}>つづける</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    </Modal>
+  );
+}
+
 function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
   const d = s.done;
   return (
@@ -503,6 +554,7 @@ function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
             <Text style={st.h2}>{d.reason === 'age' ? '人生をやり切った' : '体をこわしてしまった'}</Text>
             <Text style={[st.small, { marginTop: 6 }]}>{Math.floor(L.age(s))}歳・総資産 {L.money(L.netWorth(s))}</Text>
             <Text style={st.small}>平均しあわせ {L.avgHappy(s).toFixed(0)}・資格 {s.qual}・{L.RANKS[s.rank].name}</Text>
+            <GradeCard s={s} />
             <Text style={[st.big2, { marginTop: 10 }]}>経験 +{d.points}</Text>
             <Text style={st.tiny}>次の人生は、稼ぎが ×{(1 + 0.05 * (s.heir + d.points)).toFixed(2)} から始まる。お金だけでなく、しあわせ・資格・仕事の段も経験になる。</Text>
             <Pressable style={[st.btn, { backgroundColor: C.teal, marginTop: 14 }]} onPress={onNext}>

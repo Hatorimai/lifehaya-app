@@ -64,7 +64,7 @@ export function diff(b: Snap, s: L.State) {
   for (const z of L.BIZ) if (L.lv(s.biz, z.id) > L.lv(b.biz, z.id)) track('buy_biz', s, { id: z.id, lv: L.lv(s.biz, z.id) });
   for (const k of Object.keys(s.alloc) as (keyof L.Alloc)[]) if (s.alloc[k] !== b.alloc[k]) track('alloc', s, { key: k, v: s.alloc[k], ...s.alloc });
   if (s.taps > b.taps && s.taps % 25 === 0) track('tap25', s, { taps: s.taps });
-  if (!b.done && s.done) track('life_end', s, { reason: s.done.reason, points: s.done.points, happy: L.avgHappy(s), rank: s.rank, qual: s.qual, lives: s.lives });
+  if (!b.done && s.done) track('life_end', s, { reason: s.done.reason, points: s.done.points, grade: L.lifeGrade(s).total, happy: L.avgHappy(s), rank: s.rank, qual: s.qual, lives: s.lives });
 }
 
 function context() {

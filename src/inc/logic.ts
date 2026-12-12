@@ -38,6 +38,8 @@ export type State = {
   log: { week: number; text: string }[];
   eventAt: number;
   done: null | { reason: 'age' | 'health'; points: number };
+  opened: string[];     // 開いた（使えるようになった）道具・事業の id
+  savedAt: number;      // 最後に保存した時刻（離れていた時間を出す）
 };
 
 // ── 仕事の段（職業名は決めない。どの道でも通じる呼び方）──
@@ -83,7 +85,7 @@ export function newGame(heir = 0, lives = 0, best = 0): State {
     health: 90, happy: 60, heir, lives, best,
     happySum: 0, earned: 0, taps: 0,
     log: [{ week: 0, text: lives ? `${lives + 1} 回目の人生がはじまった（経験 ${heir}）` : '22歳、ひとり暮らしの部屋からスタート' }],
-    eventAt: 20, done: null,
+    eventAt: 20, done: null, opened: ['helper'], savedAt: 0,
   };
 }
 
@@ -183,7 +185,7 @@ function addLog(s: State, text: string) {
 
 export function buyUp(s: State, id: string) {
   const u = UPGRADES.find(x => x.id === id);
-  if (!u || lv(s.ups, id) >= u.max) return false;
+  if (!u || !isOpen(s, id) || lv(s.ups, id) >= u.max) return false;
   const c = upCost(s, id);
   if (s.cash < c) return false;
   s.cash -= c;
@@ -194,13 +196,37 @@ export function buyUp(s: State, id: string) {
 }
 export function buyBiz(s: State, id: string) {
   const b = BIZ.find(x => x.id === id);
-  if (!b || s.sideXp < b.needSide) return false;
+  if (!b || !isOpen(s, id)) return false;
   const c = bizCost(s, id);
   if (s.cash < c) return false;
   s.cash -= c;
   s.biz[id] = lv(s.biz, id) + 1;
   if (s.biz[id] === 1) addLog(s, `${b.name}をはじめた`);
   return true;
+}
+
+// ── 開いていく道具と事業（最初から全部は見せない）──
+// 条件を満たすと開き、一度開いたら閉じない。hint は開く前に見せる手がかり。
+export const UNLOCKS: Record<string, { hint: string; test: (s: State) => boolean }> = {
+  helper: { hint: '最初から', test: () => true },
+  course: { hint: '勉強を続けて、最初の資格に合格する', test: s => s.qual >= 1 },
+  gym: { hint: '健康が 70 を切る、または 25 歳になる', test: s => s.health < 70 || age(s) >= 25 },
+  pc: { hint: '副業を少しでもやってみる', test: s => s.sideXp >= 30 },
+  house: { hint: '総資産が 300 万円をこえる', test: s => netWorth(s) >= 300 },
+  blog: { hint: '副業を少しでもやってみる', test: s => s.sideXp >= 30 },
+  shop: { hint: '副業の経験 200 時間', test: s => s.sideXp >= 200 },
+  app: { hint: '副業の経験 800 時間', test: s => s.sideXp >= 800 },
+  rent: { hint: '副業の経験 2,000 時間', test: s => s.sideXp >= 2000 },
+  company: { hint: '副業の経験 5,000 時間', test: s => s.sideXp >= 5000 },
+};
+export const isOpen = (s: State, id: string) => s.opened.includes(id);
+const openName = (id: string) => UPGRADES.find(u => u.id === id)?.name || BIZ.find(b => b.id === id)?.name || id;
+// 新しく開いたものを返す（記録とお知らせ用）
+export function checkOpen(s: State) {
+  const fresh: string[] = [];
+  for (const [id, u] of Object.entries(UNLOCKS)) if (!s.opened.includes(id) && u.test(s)) { s.opened.push(id); fresh.push(id); }
+  for (const id of fresh) if (s.week > 0) addLog(s, `「${openName(id)}」が選べるようになった`);
+  return fresh.map(openName);
 }
 
 // 昇進の条件：段ごとに年数と資格が要る
@@ -287,7 +313,7 @@ export function pickEvent(s: State, r = Math.random()) {
 
 // 1 週すすめる。起きたこと（資格・昇進の話・出来事）を返す。
 export function step(s: State, r: () => number = Math.random) {
-  if (s.done) return { event: null as Event | null };
+  if (s.done) return { event: null as Event | null, opened: [] as string[] };
   const a = s.alloc;
   s.week += 1;
 
@@ -334,13 +360,14 @@ export function step(s: State, r: () => number = Math.random) {
   }
 
   s.best = Math.max(s.best, netWorth(s));
+  const opened = checkOpen(s);
 
   // 終わり
   if (age(s) >= END_AGE || s.health <= 1) {
     const reason = s.health <= 1 ? 'health' : 'age';
     s.done = { reason, points: lifePoints(s) };
     addLog(s, reason === 'age' ? '80歳。人生をやり切った' : '体をこわしてしまった');
-    return { event: null };
+    return { event: null, opened };
   }
 
   // 出来事
@@ -349,10 +376,52 @@ export function step(s: State, r: () => number = Math.random) {
     event = pickEvent(s, r());
     s.eventAt = s.week + 26 + Math.floor(r() * 30);
   }
-  return { event };
+  return { event, opened };
 }
 
 export const avgHappy = (s: State) => (s.week ? s.happySum / s.week : s.happy);
+
+// ── 人生の総合評価（お金だけで決めない）──
+// 4 つを 25 点ずつ：お金・しあわせ・健康・仕事と学び。合計 100 点で S〜D。
+export function lifeGrade(s: State) {
+  const nw = Math.max(0, netWorth(s));
+  const parts = [
+    { key: 'お金', pts: Math.min(25, Math.round(25 * Math.log10(1 + nw / 100) / Math.log10(1 + 100000 / 100))) },
+    { key: 'しあわせ', pts: Math.min(25, Math.max(0, Math.round((avgHappy(s) - 30) / 50 * 25))) },
+    { key: '健康', pts: s.done?.reason === 'health' ? 0 : Math.min(25, Math.max(0, Math.round(s.health / 4))) },
+    { key: '仕事と学び', pts: Math.min(25, Math.round((s.rank / (RANKS.length - 1)) * 13 + (s.qual / QUALS.length) * 12)) },
+  ];
+  const total = parts.reduce((n, p) => n + p.pts, 0);
+  const grade = total >= 85 ? 'S' : total >= 70 ? 'A' : total >= 55 ? 'B' : total >= 40 ? 'C' : 'D';
+  return { total, grade, parts };
+}
+
+// ── 離れていた間（アプリを閉じていた間）──
+// 1 分 = 1 週で進める。最大 1 年（52 週）。出来事は起きない。昇進の話が来たらそこで止める（決めるのはあなた）。
+export const AWAY_MAX_WEEKS = 52;
+export function awayWeeks(savedAt: number, now: number) {
+  if (!savedAt || now <= savedAt) return 0;
+  return Math.min(AWAY_MAX_WEEKS, Math.floor((now - savedAt) / 60000));
+}
+export type AwaySummary = { weeks: number; worth: number; earned: number; health: number; happy: number; qual: number; opened: string[]; offer: boolean; done: boolean };
+export function runAway(s: State, weeks: number, r: () => number = Math.random): AwaySummary | null {
+  if (weeks <= 0 || s.done) return null;
+  const b = { worth: netWorth(s), earned: s.earned, health: s.health, happy: s.happy, qual: s.qual, eventAt: s.eventAt };
+  const opened: string[] = [];
+  let n = 0;
+  for (; n < weeks && !s.done; n++) {
+    s.eventAt = s.week + 9999;                 // 留守の間は出来事なし
+    const res = step(s, r);
+    opened.push(...res.opened);
+    if (s.offer) { n++; break; }
+  }
+  s.eventAt = Math.max(b.eventAt, s.week + 4);
+  return {
+    weeks: n, worth: netWorth(s) - b.worth, earned: s.earned - b.earned,
+    health: s.health - b.health, happy: s.happy - b.happy, qual: s.qual - b.qual,
+    opened, offer: !!s.offer, done: !!s.done,
+  };
+}
 // 次の人生に持っていける「経験」
 export function lifePoints(s: State) {
   return Math.floor(Math.sqrt(Math.max(0, netWorth(s)) / 1000) + avgHappy(s) / 5 + s.qual + s.rank);
@@ -371,6 +440,9 @@ export function normalize(raw: unknown): State | null {
   s.ups = s.ups || {};
   s.biz = s.biz || {};
   s.log = Array.isArray(s.log) ? s.log : [];
+  // 前の版のデータ：もう持っている物は開いたことにする
+  s.opened = Array.isArray(s.opened) ? s.opened : [...Object.keys(s.ups), ...Object.keys(s.biz)];
+  s.savedAt = typeof s.savedAt === 'number' ? s.savedAt : 0;
   return s;
 }
 

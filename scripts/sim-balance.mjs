@@ -16,7 +16,8 @@ function run(name, alloc, auto) {
     if (auto) { for (const u of L.UPGRADES) L.buyUp(s, u.id); for (const b of [...L.BIZ].reverse()) while (L.buyBiz(s, b.id)); }
     if (s.week % 520 === 0) rows.push(`  ${Math.floor(L.age(s))}歳 ${L.money(L.netWorth(s))} 健康${s.health.toFixed(0)} しあわせ${s.happy.toFixed(0)} 段${s.rank} 資格${s.qual} 週${L.weekNet(s).toFixed(1)}万`);
   }
-  console.log(`${name}: ${s.done.reason} 経験+${s.done.points} 平均しあわせ${L.avgHappy(s).toFixed(0)}`);
+  const g = L.lifeGrade(s);
+  console.log(`${name}: ${s.done.reason} 経験+${s.done.points} 平均しあわせ${L.avgHappy(s).toFixed(0)} 総合${g.grade}(${g.total}) ${g.parts.map(p => p.key + p.pts).join(" ")} 開いた${s.opened.length}`);
   console.log(rows.join('\n'));
 }
 run('ふつう', {}, false);
