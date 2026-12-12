@@ -5,7 +5,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: 'Zen Maru Gothic', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
 button { font: inherit; color: inherit; }
-#app { position: relative; display: flex; flex-direction: column; height: 100dvh; max-width: 560px; margin: 0 auto; overflow: hidden; }
+#app { position: relative; display: flex; flex-direction: column; width: 100%; height: 100dvh; max-width: 560px; margin: 0 auto; overflow: hidden; }
 
 #stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 #town { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
