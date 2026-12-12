@@ -2,10 +2,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as L from './logic';
+import RoomView from './RoomView';
 
 const SAVE_KEY = 'lifehaya:inc:v1';
 const C = {
@@ -135,7 +136,7 @@ function Meter({ label, value, color }: { label: string; value: number; color: s
   );
 }
 
-function DayBar({ s }: { s: L.State }) {
+function DayBar({ s, compact = false }: { s: L.State; compact?: boolean }) {
   const a = s.alloc, hw = L.houseworkHours(s), free = Math.max(0, L.freeHours(s));
   const parts = [
     { k: '睡眠', h: a.sleep, c: C.sleep }, { k: '仕事', h: a.work, c: C.work }, { k: '勉強', h: a.study, c: C.study },
@@ -146,14 +147,14 @@ function DayBar({ s }: { s: L.State }) {
       <View style={st.dayBar}>
         {parts.filter(p => p.h > 0).map(p => <View key={p.k} style={{ flex: p.h, backgroundColor: p.c }} />)}
       </View>
-      <View style={[st.row, { flexWrap: 'wrap', gap: 8, marginTop: 6 }]}>
+      {compact ? null : <View style={[st.row, { flexWrap: 'wrap', gap: 8, marginTop: 6 }]}>
         {parts.map(p => (
           <View key={p.k} style={[st.row, { gap: 4 }]}>
             <View style={[st.chip, { backgroundColor: p.c }]} />
             <Text style={st.small}>{p.k} {Number(p.h.toFixed(1))}h</Text>
           </View>
         ))}
-      </View>
+      </View>}
     </View>
   );
 }
@@ -173,7 +174,7 @@ function TapButton({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown)
     Animated.timing(y, { toValue: -60, duration: 700, useNativeDriver: Platform.OS !== 'web' }).start(() => setPops(p => p.filter(x => x.id !== id)));
   };
   return (
-    <View style={{ alignItems: 'center', marginVertical: 8 }}>
+    <View style={{ alignItems: 'center' }}>
       <Animated.View style={{ transform: [{ scale }] }}>
         <Pressable onPress={onPress} style={st.tapBtn} accessibilityRole="button" accessibilityLabel="がんばる">
           <Text style={st.tapText}>がんばる</Text>
@@ -187,40 +188,61 @@ function TapButton({ s, act }: { s: L.State; act: (fn: (st: L.State) => unknown)
   );
 }
 
+function roomTier(s: L.State) {
+  const nw = L.netWorth(s);
+  const wealth = nw > 10000 ? 3 : nw > 3000 ? 2 : nw > 500 ? 1 : 0;
+  return Math.max(wealth, Math.min(3, L.lv(s.ups, 'house')));
+}
+
 function Home({ s, act, goto }: { s: L.State; act: (fn: (st: L.State) => unknown) => void; goto: (t: Tab) => void }) {
   const net = L.weekNet(s);
+  const a = s.alloc;
+  const time = useMemo(
+    () => ({ sleep: a.sleep, study: a.study, side: a.side, exercise: L.lv(s.ups, 'gym') * 0.5, play: Math.max(0, L.freeHours(s)), family: 0 }),
+    [a.sleep, a.study, a.side, s.ups.gym, s.ups.helper],
+  );
   return (
-    <ScrollView contentContainerStyle={st.pad}>
-      <View style={st.card}>
-        <Text style={st.small}>総資産</Text>
-        <Text style={st.big}>{L.money(L.netWorth(s))}</Text>
-        <Text style={[st.smallBold, { color: net >= 0 ? C.green : C.red }]}>1週間で {sign(net, '万')}</Text>
-        <View style={[st.row, { marginTop: 10, gap: 6 }]}>
-          <Text style={st.small}>現金 {L.money(s.cash)}</Text>
-          <Text style={st.small}>積立 {L.money(s.fund)}</Text>
-          {L.bizIncome(s) > 0 ? <Text style={st.small}>事業 +{L.money(L.bizIncome(s))}/週</Text> : null}
+    <View style={[st.fill, { paddingHorizontal: 14, gap: 10 }]}>
+      <View style={[st.card, { paddingVertical: 10 }]}>
+        <View style={st.row}>
+          <View>
+            <Text style={st.small}>総資産</Text>
+            <Text style={st.big}>{L.money(L.netWorth(s))}</Text>
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={[st.smallBold, { color: net >= 0 ? C.green : C.red }]}>週 {sign(net, '万')}</Text>
+            {L.bizIncome(s) > 0 ? <Text style={st.tiny}>事業 +{L.money(L.bizIncome(s))}/週</Text> : null}
+            <Text style={st.tiny}>{L.RANKS[s.rank].name}・資格 {s.qual}</Text>
+          </View>
+        </View>
+        <View style={[st.row, { gap: 14, marginTop: 6 }]}>
+          <Meter label="健康" value={s.health} color={C.green} />
+          <Meter label="しあわせ" value={s.happy} color={C.gold} />
         </View>
       </View>
-      <View style={[st.card, st.row, { gap: 14 }]}>
-        <Meter label="健康" value={s.health} color={C.green} />
-        <Meter label="しあわせ" value={s.happy} color={C.gold} />
+      <View style={st.stage}>
+        <RoomView
+          age={L.age(s)}
+          tier={roomTier(s)}
+          working={a.work > 0}
+          time={time}
+          dom={{ style: { flex: 1 }, scrollEnabled: false, bounces: false }}
+        />
+        {s.offer ? (
+          <Pressable style={st.offerBanner} onPress={() => goto('仕事')}>
+            <Text style={[st.smallBold, { color: '#fff' }]}>昇進の話が来ている →「{L.RANKS[s.offer.rank].name}」</Text>
+          </Pressable>
+        ) : null}
       </View>
-      <TapButton s={s} act={act} />
-      {s.offer ? (
-        <Pressable style={[st.card, { borderColor: C.gold, borderWidth: 2 }]} onPress={() => goto('仕事')}>
-          <Text style={st.h2}>昇進の話が来ている</Text>
-          <Text style={st.small}>「{L.RANKS[s.offer.rank].name}」にならないか？ 仕事タブで決めよう（あと {s.offer.weeksLeft} 週）</Text>
+      <View style={[st.row, { gap: 10, marginBottom: 8 }]}>
+        <Pressable style={[st.card, { flex: 1, paddingVertical: 10 }]} onPress={() => goto('時間')}>
+          <View style={st.row}><Text style={st.smallBold}>1日の使い方</Text><Text style={st.link}>変える ›</Text></View>
+          <DayBar s={s} compact />
+          <Text style={[st.tiny, { marginTop: 6 }]} numberOfLines={1}>{s.log[0]?.text}</Text>
         </Pressable>
-      ) : null}
-      <Pressable style={st.card} onPress={() => goto('時間')}>
-        <View style={st.row}><Text style={st.h2}>1日の使い方</Text><Text style={st.link}>変える ›</Text></View>
-        <DayBar s={s} />
-      </Pressable>
-      <View style={st.card}>
-        <Text style={st.h2}>最近のこと</Text>
-        {s.log.slice(0, 4).map((l, i) => <Text key={i} style={st.logLine}>・{l.text}</Text>)}
+        <TapButton s={s} act={act} />
       </View>
-    </ScrollView>
+    </View>
   );
 }
 
@@ -472,6 +494,8 @@ function DoneModal({ s, onNext }: { s: L.State; onNext: () => void }) {
 
 const st = StyleSheet.create({
   fill: { flex: 1 },
+  stage: { flex: 1, borderRadius: 22, overflow: 'hidden', backgroundColor: '#cfe8f5' },
+  offerBanner: { position: 'absolute', top: 10, left: 10, right: 10, backgroundColor: C.gold, borderRadius: 14, padding: 10, alignItems: 'center' },
   pad: { padding: 14, paddingBottom: 30, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   header: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 },
@@ -483,7 +507,7 @@ const st = StyleSheet.create({
   lifeBar: { height: 5, borderRadius: 3, backgroundColor: C.line, marginTop: 8, overflow: 'hidden' },
   lifeFill: { height: '100%', backgroundColor: C.teal },
   card: { backgroundColor: C.card, borderRadius: 18, padding: 14, shadowColor: '#7a5a3a', shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
-  big: { fontSize: 38, fontWeight: '900', color: C.ink, marginVertical: 2 },
+  big: { fontSize: 30, fontWeight: '900', color: C.ink, marginVertical: 2 },
   big2: { fontSize: 26, fontWeight: '900', color: C.ink, marginVertical: 4 },
   h2: { fontSize: 17, fontWeight: '800', color: C.ink },
   h3: { fontSize: 15, fontWeight: '800', color: C.ink },
@@ -497,9 +521,9 @@ const st = StyleSheet.create({
   meterFill: { height: '100%', borderRadius: 4 },
   dayBar: { flexDirection: 'row', height: 18, borderRadius: 9, overflow: 'hidden', marginTop: 8 },
   chip: { width: 10, height: 10, borderRadius: 3 },
-  tapBtn: { width: 168, height: 168, borderRadius: 84, backgroundColor: C.gold, alignItems: 'center', justifyContent: 'center', shadowColor: '#a0702a', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4, borderWidth: 6, borderColor: '#f2d28a' },
-  tapText: { fontSize: 26, fontWeight: '900', color: '#fff' },
-  tapSub: { fontSize: 12, color: '#fff8e6', marginTop: 4 },
+  tapBtn: { width: 112, height: 112, borderRadius: 56, backgroundColor: C.gold, alignItems: 'center', justifyContent: 'center', shadowColor: '#a0702a', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4, borderWidth: 6, borderColor: '#f2d28a' },
+  tapText: { fontSize: 20, fontWeight: '900', color: '#fff' },
+  tapSub: { fontSize: 10, color: '#fff8e6', marginTop: 4 },
   pop: { position: 'absolute', top: 10, fontSize: 18, fontWeight: '900', color: C.green },
   step: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.teal, alignItems: 'center', justifyContent: 'center' },
   stepText: { color: '#fff', fontSize: 22, fontWeight: '800', marginTop: -2 },
